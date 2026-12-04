@@ -59,7 +59,6 @@ Usage:
   expressions --update              download and install the latest version
 
   emote and say take --from <name> and --for <seconds>.
-  say also takes --priority, which shows that line now.
   clear takes --from <name> to take down that speaker only.
 
 Moods:
@@ -69,9 +68,11 @@ Keys, when it is not a kiosk:
   q, esc, ctrl-c             quit
   1 to 9                     preview the moods, in the order above
 
-A line stays up until the next one from you, a clear, or --for runs out.
-A line from someone else waits. The queue holds 4. Anything past 240
-characters is refused. The face listens on a unix socket; the commands
+A line stays for 15 minutes. The mouth stops after 6 seconds, and
+--for can stop it sooner. Up to 5 lines from that window are shown,
+newest nearest the face. The face remembers 10. At 15 minutes that
+line fades and the others move up. Anything past 240 characters is
+refused. The face listens on a unix socket; the commands
 above, and the MCP tools, all write to it. The socket is
 $XDG_RUNTIME_DIR/grok-bot-expressions/sock. --listen opens a TCP port
 beside it. Every line on that port needs the token in EXPRESSIONS_TOKEN.
@@ -150,11 +151,10 @@ fn parse_emote(args: &[String]) -> Result<Command, String> {
         match name {
             "--from" => from = Some(take_value("from needs a name", inline, &mut rest)?),
             "--for" => {
-                for_secs = Some(parse_secs(&take_value(
-                    "for needs a whole number of seconds",
-                    inline,
-                    &mut rest,
-                )?)?);
+                for_secs = Some(parse_secs(
+                    &take_value("for needs a whole number of seconds", inline, &mut rest)?,
+                    protocol::check_secs,
+                )?);
             }
             other if other.starts_with('-') => {
                 return Err(format!("unknown option `{arg}` (try expressions --help)"));
@@ -189,11 +189,10 @@ fn parse_say(args: &[String]) -> Result<Command, String> {
         match name {
             "--from" => from = Some(take_value("from needs a name", inline, &mut rest)?),
             "--for" => {
-                for_secs = Some(parse_secs(&take_value(
-                    "for needs a whole number of seconds",
-                    inline,
-                    &mut rest,
-                )?)?);
+                for_secs = Some(parse_secs(
+                    &take_value("for needs a whole number of seconds", inline, &mut rest)?,
+                    protocol::check_say_secs,
+                )?);
             }
             "--priority" if inline.is_none() => priority = true,
             other if other.starts_with('-') => {
@@ -263,11 +262,11 @@ fn take_value(
     Ok(value)
 }
 
-fn parse_secs(raw: &str) -> Result<u64, String> {
+fn parse_secs(raw: &str, check: fn(u64) -> Result<u64, String>) -> Result<u64, String> {
     let secs = raw
         .parse::<u64>()
         .map_err(|_| "for needs a whole number of seconds".to_string())?;
-    protocol::check_secs(secs)
+    check(secs)
 }
 
 /// Every mood, one a line.
@@ -346,7 +345,7 @@ mod tests {
                 "--from",
                 "codex",
                 "--for",
-                "10",
+                "6",
                 "--priority",
                 "hold on"
             ]))
@@ -354,7 +353,7 @@ mod tests {
             Command::Say {
                 text: Some("hold on".into()),
                 from: Some("codex".into()),
-                for_secs: Some(10),
+                for_secs: Some(6),
                 priority: true
             }
         );
@@ -383,6 +382,11 @@ mod tests {
             parse(&args(&["say", "--for", "0"]))
                 .unwrap_err()
                 .contains("at least 1")
+        );
+        assert!(
+            parse(&args(&["say", "--for", "7", "no"]))
+                .unwrap_err()
+                .contains("limit is 6")
         );
         assert!(
             parse(&args(&["--nope"]))

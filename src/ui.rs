@@ -1,14 +1,14 @@
-//! The black field, the face, the line, and the alert rim.
+//! The black field, the face, the lines, and the alert rim.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::face::{self, CANON_H, CANON_W};
-use crate::speech::{self, Reveal};
-use crate::state::App;
+use crate::speech;
+use crate::state::{App, Shown};
 use crate::theme::{self, Palette, Rgb};
 
 pub fn render(frame: &mut Frame, app: &App, palette: Palette) {
@@ -21,14 +21,16 @@ pub fn paint(buf: &mut Buffer, area: Rect, app: &App, palette: Palette) {
         return;
     }
     fill(buf, area, palette.field);
+    // Room for the age (`15m`) and the two cells between it and the words.
     let measure = speech::MEASURE
-        .min(usize::from(area.width.saturating_sub(4)))
+        .min(usize::from(area.width.saturating_sub(8)))
         .max(1);
     let shown = app.shown(measure);
-    let rows = shown.as_ref().map(speech_rows).unwrap_or(0);
-    paint_face(buf, area, app, palette, rows);
+    let rows = shown.as_ref().map(stack_rows).unwrap_or(0);
+    let layout = face_layout(area, rows);
+    paint_face(buf, area, app, palette, &layout);
     if let Some(shown) = shown.as_ref() {
-        paint_speech(buf, area, shown, measure, palette);
+        paint_messages(buf, area, shown, layout.speech_y, palette);
     }
     paint_rim(
         buf,
@@ -42,40 +44,73 @@ pub fn paint(buf: &mut Buffer, area: Rect, app: &App, palette: Palette) {
     }
 }
 
-fn speech_rows(shown: &crate::state::Shown) -> u16 {
-    // Reserve the whole column during the hairline, so the face does not jump
-    // when the words arrive.
-    let lines = shown.lines.len().max(1);
-    u16::try_from(lines).unwrap_or(u16::MAX).saturating_add(2)
+fn stack_rows(shown: &Shown) -> u16 {
+    shown
+        .lines
+        .iter()
+        .map(|line| u16::try_from(line.rows.len().max(1)).unwrap_or(u16::MAX))
+        .fold(0u16, u16::saturating_add)
 }
 
-fn paint_face(buf: &mut Buffer, area: Rect, app: &App, palette: Palette, speech_rows: u16) {
-    let region_h = area.height.saturating_sub(speech_rows).max(1);
+struct FaceLayout {
+    ox: i32,
+    oy: i32,
+    scale: i32,
+    speech_y: u16,
+}
+
+/// The face rests a little above center. Lines sit one row under the sprite,
+/// and the face moves up only when those lines would meet the caption.
+fn face_layout(area: Rect, stack_rows: u16) -> FaceLayout {
     let avail_w = i32::from(area.width);
-    let avail_h = i32::from(region_h) * 2;
-    let s = if avail_w < CANON_W || avail_h < CANON_H {
+    let avail_h = i32::from(area.height) * 2;
+    let scale = if avail_w < CANON_W || avail_h < CANON_H {
         1
     } else {
         (avail_w / CANON_W).min(avail_h / CANON_H).clamp(1, 8)
     };
-    let face_w = CANON_W * s;
-    let face_h = CANON_H * s;
+    let face_w = CANON_W * scale;
+    let face_h = CANON_H * scale;
     let ox = i32::from(area.x) + (i32::from(area.width) - face_w) / 2;
-    // A face with nothing under it sits a little above center, where the eye rests.
-    let mut oy = i32::from(area.y) * 2 + (i32::from(region_h) * 2 - face_h) / 2;
-    if speech_rows == 0 {
-        oy -= (i32::from(region_h) * 2 / 16).min(6);
+    let mut oy = i32::from(area.y) * 2 + (i32::from(area.height) * 2 - face_h) / 2;
+    if stack_rows == 0 {
+        oy -= (i32::from(area.height) * 2 / 16).min(6);
     }
+    let bottom_cell = |oy: i32| (oy + face_h - 1).div_euclid(2);
+    let mut speech_cell = bottom_cell(oy) + 2;
+    let limit = i32::from(area.y + area.height.saturating_sub(2));
+    if stack_rows > 0 {
+        let end = speech_cell + i32::from(stack_rows);
+        if end > limit {
+            let shift = end - limit;
+            oy -= shift * 2;
+            speech_cell -= shift;
+        }
+    }
+    let min_oy = i32::from(area.y) * 2;
+    if oy < min_oy {
+        speech_cell += (min_oy - oy).div_euclid(2);
+        oy = min_oy;
+    }
+    FaceLayout {
+        ox,
+        oy,
+        scale,
+        speech_y: u16::try_from(speech_cell.max(i32::from(area.y))).unwrap_or(area.y),
+    }
+}
+
+fn paint_face(buf: &mut Buffer, area: Rect, app: &App, palette: Palette, layout: &FaceLayout) {
     let mood = app.mood();
     let age = app.mood_age();
     let tick = app.tick();
     let speaking = app.speaking();
     let span = Span {
-        ox,
-        oy,
-        width: CANON_W * s,
-        height: CANON_H * s,
-        scale: s,
+        ox: layout.ox,
+        oy: layout.oy,
+        width: CANON_W * layout.scale,
+        height: CANON_H * layout.scale,
+        scale: layout.scale,
     };
     blit(buf, area, &span, |x, y| {
         face::pixel(x, y, mood, age, tick, speaking, palette)
@@ -146,29 +181,44 @@ fn paint_pair(buf: &mut Buffer, x: u16, y: u16, top: Option<Rgb>, bot: Option<Rg
     put(buf, x, y, ch, fg, bg);
 }
 
-fn paint_speech(
-    buf: &mut Buffer,
-    area: Rect,
-    shown: &crate::state::Shown,
-    measure: usize,
-    palette: Palette,
-) {
-    let width = u16::try_from(measure).unwrap_or(area.width).min(area.width);
-    let x = area.x + area.width.saturating_sub(width) / 2;
-    let n = u16::try_from(shown.lines.len().max(1)).unwrap_or(u16::MAX);
-    let top = area.y + area.height.saturating_sub(2 + n);
-    let dim = theme::mix(palette.ink, palette.field, 0.55);
-    match shown.reveal {
-        Reveal::Hairline => {
-            for col in 0..width {
-                put(buf, x + col, top, '─', dim, palette.field);
-            }
+fn paint_messages(buf: &mut Buffer, area: Rect, shown: &Shown, mut y: u16, palette: Palette) {
+    let floor = area.y + area.height.saturating_sub(2);
+    for line in &shown.lines {
+        if line.strength < 0.02 || y >= floor {
+            y = y.saturating_add(u16::try_from(line.rows.len().max(1)).unwrap_or(1));
+            continue;
         }
-        Reveal::Lines(count) => {
-            for (index, line) in shown.lines.iter().take(count).enumerate() {
-                let y = top.saturating_add(u16::try_from(index).unwrap_or(0));
-                put_str(buf, area, x, y, line, palette.ink, palette.field);
+        let ink = theme::mix(palette.ink, palette.field, 1.0 - line.strength);
+        // The age is fainter than its line, and it is not part of the centering.
+        let age_ink = theme::mix(ink, palette.field, 0.45);
+        let age_cols = u16::try_from(UnicodeWidthStr::width(line.age.as_str())).unwrap_or(0);
+        for (index, row) in line.rows.iter().enumerate() {
+            if y >= floor {
+                break;
             }
+            let row_cols = u16::try_from(UnicodeWidthStr::width(row.as_str())).unwrap_or(0);
+            let mut x = area.x + area.width.saturating_sub(row_cols) / 2;
+            if index == 0 {
+                let tail = age_cols.saturating_add(2);
+                let right = x.saturating_add(row_cols).saturating_add(tail);
+                let limit = area.x + area.width.saturating_sub(1);
+                if right > limit {
+                    x = x.saturating_sub(right - limit);
+                }
+                put_str(buf, area, x, y, row, ink, palette.field);
+                put_str(
+                    buf,
+                    area,
+                    x.saturating_add(row_cols).saturating_add(2),
+                    y,
+                    &line.age,
+                    age_ink,
+                    palette.field,
+                );
+            } else {
+                put_str(buf, area, x, y, row, ink, palette.field);
+            }
+            y = y.saturating_add(1);
         }
     }
 }
@@ -326,30 +376,73 @@ mod tests {
     }
 
     #[test]
-    fn the_line_waits_behind_a_hairline_then_replaces_in_place() {
+    fn a_line_is_centered_under_the_face_with_its_age_on_the_right() {
         let mut app = App::new(false);
         app.say("beta is the word").unwrap();
         let opening = text_of(&frame(&app));
-        assert!(opening.contains('─'), "the entrance starts as a hairline");
-        assert!(!opening.contains("beta"), "{opening}");
+        assert!(!opening.contains("beta"), "the line eases in\n{opening}");
 
-        app.advance(10_000);
-        let held = text_of(&frame(&app));
-        assert!(held.contains("beta is the word"), "{held}");
+        app.advance(20);
+        let buf = frame(&app);
+        let y = row_with(&buf, "beta is the word");
         assert!(
-            has_color(&frame(&app), FALLBACK.ink),
+            y < buf.area.height - 3,
+            "the line sits above the bottom edge, at row {y}"
+        );
+        let row = row_text(&buf, y);
+        let start = row.find("beta is the word").unwrap();
+        let width = u16::try_from("beta is the word".len()).unwrap();
+        assert_eq!(
+            start,
+            usize::from((buf.area.width - width) / 2),
+            "the words are centered\n{row}"
+        );
+        let age_at = row.find("now").unwrap();
+        assert!(
+            age_at > start + "beta is the word".len(),
+            "the age sits to the right\n{row}"
+        );
+        assert!(
+            has_color(&buf, FALLBACK.ink),
             "the head is the theme foreground"
         );
 
-        app.say("gamma takes over").unwrap();
-        let replaced = text_of(&frame(&app));
-        assert!(replaced.contains("gamma takes over"), "{replaced}");
-        assert!(!replaced.contains("beta"), "{replaced}");
+        app.advance(63);
+        let aged = row_text(&frame(&app), row_with(&frame(&app), "beta is the word"));
+        assert!(aged.contains("1s"), "{aged}");
 
-        app.clear_line();
-        app.advance(10_000);
-        let cleared = text_of(&frame(&app));
-        assert!(!cleared.contains("gamma"), "{cleared}");
+        app.say("gamma takes over").unwrap();
+        app.advance(20);
+        let buf = frame(&app);
+        let gamma = row_with(&buf, "gamma takes over");
+        let beta = row_with(&buf, "beta is the word");
+        assert!(gamma < beta, "the newest line is the higher one");
+        let gamma_fg = buf[Position::new(
+            u16::try_from(row_text(&buf, gamma).find('g').unwrap()).unwrap(),
+            gamma,
+        )]
+        .fg;
+        let beta_fg = buf[Position::new(
+            u16::try_from(row_text(&buf, beta).find('b').unwrap()).unwrap(),
+            beta,
+        )]
+        .fg;
+        assert_ne!(gamma_fg, beta_fg, "the older line is quieter");
+
+        app.advance(56_172);
+        let buf = frame(&app);
+        let beta = row_with(&buf, "beta is the word");
+        let fading = buf[Position::new(
+            u16::try_from(row_text(&buf, beta).find('b').unwrap()).unwrap(),
+            beta,
+        )]
+        .fg;
+        assert_ne!(fading, color_of(FALLBACK.ink));
+        assert_ne!(fading, color_of(FALLBACK.field));
+        app.advance(63);
+        let left = text_of(&frame(&app));
+        assert!(!left.contains("beta"), "{left}");
+        assert!(left.contains("gamma"), "{left}");
     }
 
     #[test]
@@ -428,6 +521,12 @@ mod tests {
             "the line's source replaces the mood's\n{row}"
         );
         assert!(!row.contains("claude"), "{row}");
+    }
+
+    fn row_with(buf: &Buffer, needle: &str) -> u16 {
+        (0..buf.area.height)
+            .find(|y| row_text(buf, *y).contains(needle))
+            .unwrap_or_else(|| panic!("{needle} is not on screen\n{}", text_of(buf)))
     }
 
     fn row_text(buf: &Buffer, y: u16) -> String {

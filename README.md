@@ -24,13 +24,13 @@ The project is `grok-bot-expressions`. The command is `expressions`.
 ```diff
 + [ ok ] one round head, two vertical eyes
 + [ ok ] nine moods, one motion each
-+ [ ok ] a line of at most 240 characters, held until the next one or a clear
++ [ ok ] a line of at most 240 characters, kept for 15 minutes
 + [ ok ] the bot drives it through a socket, or through MCP
 + [ ok ] lives on tty2, in true color, with the desktop still on tty1
 + [ ok ] asleep, it draws more slowly
 ```
 
-`expressions` keeps a face on the screen. The eyes are the whole product. A line appears underneath when there is something to say, and it stays there. The head is the Omarchy foreground. The eyes are black. The field is black.
+`expressions` keeps a face on the screen. The eyes are the whole product. A line appears under the face when there is something to say, and it stays for 15 minutes. The head is the Omarchy foreground. The eyes are black. The field is black.
 
 <p align="center">
 <img src="assets/readme/face.png" width="640" alt="The face as the terminal draws it: a round head, two vertical eyes, and under it the line: the build is finished.">
@@ -72,15 +72,15 @@ expressions --list                   # the mood names
 expressions --update                 # install the latest build and restart the face
 ```
 
-`emote` and `say` take `--from <name>` and `--for <seconds>`. The name is a small label in the corner. On `say`, `--for 30` clears the line 30 seconds after it is up. On `emote`, the mood returns to idle after 30 seconds. `say` also takes `--priority`, which shows that line now.
+`emote` and `say` take `--from <name>` and `--for <seconds>`. The name is a small label in the corner. A line stays for 15 minutes, centered under the face, with how long ago it was sent at its right. Up to 5 lines from that window are shown. The newest sits nearest the face. At 15 minutes that line fades, and the ones below it move up. The mouth stops after 6 seconds. `--for 3` stops the mouth sooner, and `--for` past 6 is refused. On `emote`, `--for 30` returns the mood to idle after 30 seconds.
 
-A later `say` from you replaces your line. A line from someone else waits behind it. The queue holds 4, and a fifth ordinary line is refused. `--priority` shows that line now; if the queue is already full, the oldest waiting line is dropped to make room. `clear` takes the speech area down, queue included. `clear --from <name>` takes down that speaker and leaves the rest. Anything past 240 characters is refused, so the bot rewrites it.
+Each `say` is kept. The face remembers the last 10, and a line that was not on screen takes a place when one leaves. `clear` takes them down. `clear --from <name>` takes down that speaker and leaves the rest. Anything past 240 characters is refused, so the bot rewrites it.
 
 `emote`, `say`, `clear`, `status`, `ping`, and `quit` talk to a face that is already running. On this machine that is the unix socket. `--listen` opens a TCP port beside it, for a bot that cannot reach the socket. Every line on that port carries `"token"`. Set `EXPRESSIONS_TOKEN` to a long random string, and bind a Tailscale address. The unix socket is mode `0600`, which is its check.
 
 `status --json` is one object: `mood`, `speech`, `from`, `mood_from`, `version`, `update`, `uptime_ms`, `since_ms`, and `waiting`. `update` is null once `installed-rev` no longer matches the commit status first reported. `ping` answers `{"ok":true,"version":"…"}`.
 
-With nothing to say, the face sits a little above center. The line is a column about 64 characters wide, left aligned, under the face. The first one grows up from a hairline. The next one changes the words in place.
+With nothing to say, the face sits a little above center. Lines are centered under the chin. The newest is closest to the mouth, and a faint age sits to its right.
 
 ## Moods
 
@@ -96,7 +96,7 @@ With nothing to say, the face sits a little above center. The line is a column a
 | `alert` | The eyes open wide. The field rises once to a red rim and holds |
 | `asleep` | The eyes shut. The face dims and breathes, and draws more slowly |
 
-While a line is up, the mouth opens and closes. The mood stays what you set.
+While a line is still new, the mouth opens and closes. It stops after 6 seconds. The line stays. The mood stays what you set.
 
 `alert` uses a deep red of its own. The theme's red token is left alone.
 
@@ -118,7 +118,7 @@ While a line is up, the mouth opens and closes. The mood stays what you set.
 | Tool | What it does |
 |---|---|
 | `emote` | Sets the mood. `from` names who did, and `for` is seconds until idle |
-| `say` | Puts up one line. `from`, `for`, and `priority` match the shell command |
+| `say` | Puts up one line. It stays for 15 minutes. `from` names who did, and `for` is seconds the mouth keeps moving |
 | `clear` | Takes the line down. `from` limits that to one speaker |
 | `status` | The mood, the line, who set them, uptime, and whether an update is still waiting |
 | `ping` | The face is up, and this is its version |
@@ -140,7 +140,7 @@ With emote, say, clear, and status in your tool list, drive the face on every ta
 
 emote as the work changes: thinking while you figure it out, working while you change something, attentive while you wait on the user, concerned when something is wrong, alert when it failed and needs a person, pleased when it landed, idle when you are up with nothing in hand, asleep only when you are idle and the user is away. alert stays up until you set another mood. Pass for, in seconds, when the mood should fall back to idle on its own.
 
-say one sentence, at most 240 characters, for what you are doing, what finished, or what broke. A short answer can be that sentence. The chat keeps the full answer. Pass from as your name. A later say from you replaces your line. Another bot's line waits, and priority shows yours now. Pass for, in seconds, when the line should clear itself. clear when that sentence is no longer true.
+say one sentence, at most 240 characters, for what you are doing, what finished, or what broke. A short answer can be that sentence. The chat keeps the full answer. Pass from as your name. Each say stays on the face. Up to 5 lines from the last 15 minutes are shown, the newest nearest the face. The mouth stops after 6 seconds. Pass for, a whole number from 1 to 6, to stop the mouth sooner. clear when that sentence is no longer true.
 
 If a call says the face is not running, continue the task.
 ```
@@ -200,10 +200,10 @@ cargo test
 |---|---|
 | `src/main.rs` | The terminal, the clock, the accept loop |
 | `src/cli.rs` | Arguments and `--help` |
-| `src/state.rs` | The mood, the line, the queue, the clocks |
+| `src/state.rs` | The mood, the lines, the clocks |
 | `src/face.rs` | The head, the eyes, the mouth |
-| `src/ui.rs` | Field, face, line, alert rim |
-| `src/speech.rs` | The 240 character limit, the wrap, the hairline |
+| `src/ui.rs` | Field, face, lines, alert rim |
+| `src/speech.rs` | The 240 character limit and the wrap |
 | `src/theme.rs` | Foreground and muted from the Omarchy theme. Alert red is fixed |
 | `src/ipc.rs` | The unix socket, and the TCP port |
 | `src/mcp.rs` | MCP on stdin and stdout |

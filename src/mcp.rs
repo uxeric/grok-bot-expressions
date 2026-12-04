@@ -17,7 +17,7 @@ With emote, say, clear, and status in your tool list, drive the face on every ta
 \n\
 emote as the work changes: thinking while you figure it out, working while you change something, attentive while you wait on the user, concerned when something is wrong, alert when it failed and needs a person, pleased when it landed, idle when you are up with nothing in hand, asleep only when you are idle and the user is away. alert stays up until you set another mood. Pass for, in seconds, when the mood should fall back to idle on its own.\n\
 \n\
-say one sentence, at most 240 characters, for what you are doing, what finished, or what broke. A short answer can be that sentence. The chat keeps the full answer. Pass from as your name. A later say from you replaces your line. Another bot's line waits, and priority shows yours now. Pass for, in seconds, when the line should clear itself. clear when that sentence is no longer true.\n\
+say one sentence, at most 240 characters, for what you are doing, what finished, or what broke. A short answer can be that sentence. The chat keeps the full answer. Pass from as your name. Each say stays on the face. Up to 5 lines from the last 15 minutes are shown, the newest nearest the face. The mouth stops after 6 seconds. Pass for, a whole number from 1 to 6, to stop the mouth sooner. clear when that sentence is no longer true.\n\
 \n\
 If a call says the face is not running, continue the task.\n\
 ";
@@ -123,7 +123,7 @@ fn tools() -> Vec<Value> {
     });
     let from = json!({
         "type": "string",
-        "description": "Your name. It is shown on the face. A later call from you replaces yours."
+        "description": "Your name. It is shown in the corner while your newest line is up."
     });
     vec![
         tool(
@@ -149,7 +149,10 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "say",
-            "Put up one sentence of at most 240 characters: what you are doing, what finished, or what broke. A later call from you replaces your line. Another bot's line waits. priority shows this one now.",
+            &format!(
+                "Put up one sentence of at most 240 characters: what you are doing, what finished, or what broke. It stays with the recent lines for 15 minutes. The mouth stops after {} seconds.",
+                protocol::SAY_FOR_LIMIT
+            ),
             json!({
                 "type": "object",
                 "properties": {
@@ -158,11 +161,12 @@ fn tools() -> Vec<Value> {
                     "for": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Seconds the line stays up once it is on screen."
+                        "maximum": protocol::SAY_FOR_LIMIT,
+                        "description": format!("Seconds the mouth keeps moving, from 1 to {}. Leave it off for {}. The line stays for 15 minutes.", protocol::SAY_FOR_LIMIT, protocol::SAY_FOR_LIMIT)
                     },
                     "priority": {
                         "type": "boolean",
-                        "description": "Show this line now. The line it replaces waits."
+                        "description": "Accepted for older callers. Recent lines are shown together."
                     }
                 },
                 "required": ["text"],
@@ -219,14 +223,17 @@ fn optional_from(args: &Value) -> Result<Option<String>, String> {
     }
 }
 
-fn optional_for(args: &Value) -> Result<Option<u64>, String> {
+fn optional_for(
+    args: &Value,
+    check: fn(u64) -> Result<u64, String>,
+) -> Result<Option<u64>, String> {
     match args.get("for") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Number(number)) => {
             let secs = number
                 .as_u64()
                 .ok_or_else(|| "for needs a whole number of seconds".to_string())?;
-            Ok(Some(protocol::check_secs(secs)?))
+            Ok(Some(check(secs)?))
         }
         Some(_) => Err("for needs a whole number of seconds".to_string()),
     }
@@ -254,14 +261,14 @@ fn tool_request(name: &str, args: &Value) -> Result<Request, String> {
             Ok(Request::Emote {
                 mood,
                 from: optional_from(args)?,
-                for_secs: optional_for(args)?,
+                for_secs: optional_for(args, protocol::check_secs)?,
             })
         }
         "say" => match args.get("text") {
             Some(Value::String(text)) => Ok(Request::Say {
                 text: text.clone(),
                 from: optional_from(args)?,
-                for_secs: optional_for(args)?,
+                for_secs: optional_for(args, protocol::check_say_secs)?,
                 priority: optional_priority(args)?,
             }),
             _ => Err("say needs text".to_string()),
@@ -378,14 +385,14 @@ mod tests {
     #[test]
     fn say_keeps_the_speaker_the_timeout_and_priority() {
         let answer = handle_line(
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"say","arguments":{"text":"hold on","from":"claude","for":15,"priority":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"say","arguments":{"text":"hold on","from":"claude","for":6,"priority":true}}}"#,
             &mut |request| {
                 assert_eq!(
                     request,
                     &Request::Say {
                         text: "hold on".into(),
                         from: Some("claude".into()),
-                        for_secs: Some(15),
+                        for_secs: Some(6),
                         priority: true
                     }
                 );
@@ -396,5 +403,27 @@ mod tests {
         let value: Value = serde_json::from_str(&answer).unwrap();
         assert!(value.get("error").is_none(), "{value}");
         assert_ne!(value["result"]["isError"], true);
+
+        let mut reached = false;
+        let refused = handle_line(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"say","arguments":{"text":"no","for":7}}}"#,
+            &mut |_| {
+                reached = true;
+                json!({})
+            },
+        )
+        .unwrap();
+        assert!(
+            !reached,
+            "a line longer than 6 seconds never reaches the face"
+        );
+        let value: Value = serde_json::from_str(&refused).unwrap();
+        assert_eq!(value["result"]["isError"], true);
+        assert!(
+            value["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("limit is 6")
+        );
     }
 }

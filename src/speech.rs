@@ -1,31 +1,11 @@
-//! The one line the face can hold: at most 240 characters, wrapped to a column.
+//! What a line may say: at most 240 characters, wrapped to a column.
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Characters, counted as Unicode scalars, past which `say` is refused.
 pub const LIMIT: usize = 240;
-/// The column the line wraps to, in terminal cells.
+/// The column a line wraps to, in terminal cells.
 pub const MEASURE: usize = 64;
-
-const HAIR: u64 = 6;
-const PER: u64 = 2;
-
-/// Where a line is in its entrance or exit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    Opening,
-    Held,
-    Closing,
-}
-
-/// What to draw for the current tick of an entrance or exit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reveal {
-    /// A rule where the first line will be.
-    Hairline,
-    /// The first `n` wrapped lines.
-    Lines(usize),
-}
 
 /// Refuse an empty line, a line with control characters, or a line past [`LIMIT`].
 ///
@@ -105,44 +85,6 @@ fn push_hard(lines: &mut Vec<String>, word: &str, measure: usize) {
     }
 }
 
-#[must_use]
-pub fn reveal(phase: Phase, anim: u64, n_lines: usize) -> Reveal {
-    let n = n_lines.max(1);
-    match phase {
-        Phase::Held => Reveal::Lines(n),
-        Phase::Opening => {
-            if anim < HAIR {
-                Reveal::Hairline
-            } else {
-                let shown = 1 + usize::try_from((anim - HAIR) / PER).unwrap_or(usize::MAX);
-                Reveal::Lines(shown.min(n))
-            }
-        }
-        Phase::Closing => {
-            let drop = usize::try_from(anim / PER).unwrap_or(usize::MAX);
-            if drop >= n {
-                Reveal::Hairline
-            } else {
-                Reveal::Lines(n - drop)
-            }
-        }
-    }
-}
-
-#[must_use]
-pub fn opening_finished(anim: u64, n_lines: usize) -> bool {
-    matches!(
-        reveal(Phase::Opening, anim, n_lines),
-        Reveal::Lines(shown) if shown >= n_lines.max(1)
-    )
-}
-
-#[must_use]
-pub fn closing_finished(anim: u64, n_lines: usize) -> bool {
-    let n = u64::try_from(n_lines.max(1)).unwrap_or(u64::MAX);
-    anim >= n.saturating_mul(PER).saturating_add(HAIR)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,17 +117,5 @@ mod tests {
                 "four".to_string()
             ]
         );
-    }
-
-    #[test]
-    fn the_entrance_starts_as_a_hairline_and_the_exit_ends_as_one() {
-        assert_eq!(reveal(Phase::Opening, 0, 4), Reveal::Hairline);
-        assert_eq!(reveal(Phase::Opening, 1_000, 4), Reveal::Lines(4));
-        assert!(opening_finished(1_000, 4));
-        assert!(!opening_finished(0, 4));
-        assert_eq!(reveal(Phase::Closing, 0, 3), Reveal::Lines(3));
-        assert_eq!(reveal(Phase::Closing, 1_000, 3), Reveal::Hairline);
-        assert!(closing_finished(1_000, 3));
-        assert_eq!(reveal(Phase::Held, 0, 2), Reveal::Lines(2));
     }
 }

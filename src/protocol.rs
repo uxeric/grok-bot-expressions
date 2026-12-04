@@ -7,8 +7,10 @@ use crate::mood::Mood;
 
 /// A name on the face is a short label, not a sentence.
 pub const FROM_LIMIT: usize = 24;
-/// A timeout is at most a day. Zero is refused; the caller leaves it off to hold.
+/// A mood holds for at most a day. Zero is refused; leave it off to hold.
 pub const FOR_LIMIT: u64 = 24 * 60 * 60;
+/// A line stays up for at most this many seconds, from the moment it is placed.
+pub const SAY_FOR_LIMIT: u64 = 6;
 
 /// A command the face understands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,7 +24,8 @@ pub enum Request {
     Say {
         text: String,
         from: Option<String>,
-        /// Whole seconds the line stays up once it is fully on screen.
+        /// Whole seconds the mouth keeps moving. Absent means [`SAY_FOR_LIMIT`].
+        /// The words stay for 15 minutes either way.
         for_secs: Option<u64>,
         /// Show this line now. The line it replaces waits.
         priority: bool,
@@ -81,11 +84,21 @@ pub fn check_from(name: &str) -> Result<String, String> {
 /// # Errors
 /// When `secs` is zero or longer than a day.
 pub fn check_secs(secs: u64) -> Result<u64, String> {
+    check_limit(secs, FOR_LIMIT)
+}
+
+/// # Errors
+/// When `secs` is zero or longer than [`SAY_FOR_LIMIT`].
+pub fn check_say_secs(secs: u64) -> Result<u64, String> {
+    check_limit(secs, SAY_FOR_LIMIT)
+}
+
+fn check_limit(secs: u64, limit: u64) -> Result<u64, String> {
     if secs == 0 {
         return Err("for needs at least 1 second".to_string());
     }
-    if secs > FOR_LIMIT {
-        return Err(format!("for is {secs} seconds; the limit is {FOR_LIMIT}"));
+    if secs > limit {
+        return Err(format!("for is {secs} seconds; the limit is {limit}"));
     }
     Ok(secs)
 }
@@ -94,7 +107,10 @@ fn optional_from(raw: Option<String>) -> Result<Option<String>, String> {
     raw.map(|name| check_from(&name)).transpose()
 }
 
-fn optional_secs(raw: Option<Value>) -> Result<Option<u64>, String> {
+fn optional_secs(
+    raw: Option<Value>,
+    check: fn(u64) -> Result<u64, String>,
+) -> Result<Option<u64>, String> {
     let Some(raw) = raw else {
         return Ok(None);
     };
@@ -104,7 +120,7 @@ fn optional_secs(raw: Option<Value>) -> Result<Option<u64>, String> {
     let Some(secs) = raw.as_u64() else {
         return Err("for needs a whole number of seconds".to_string());
     };
-    Ok(Some(check_secs(secs)?))
+    Ok(Some(check(secs)?))
 }
 
 fn optional_priority(raw: Option<Value>) -> Result<bool, String> {
@@ -125,7 +141,6 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             .to_string()
     })?;
     let from = optional_from(raw.from)?;
-    let for_secs = optional_secs(raw.hold)?;
     let priority = optional_priority(raw.priority)?;
     match raw.cmd.as_deref().unwrap_or("") {
         "emote" => {
@@ -136,7 +151,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             Ok(Request::Emote {
                 mood,
                 from,
-                for_secs,
+                for_secs: optional_secs(raw.hold, check_secs)?,
             })
         }
         "say" => {
@@ -144,7 +159,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             Ok(Request::Say {
                 text,
                 from,
-                for_secs,
+                for_secs: optional_secs(raw.hold, check_say_secs)?,
                 priority,
             })
         }
@@ -249,6 +264,20 @@ mod tests {
             parse_request(r#"{"cmd":"say"}"#)
                 .unwrap_err()
                 .contains("needs text")
+        );
+        assert_eq!(
+            parse_request(r#"{"cmd":"say","text":"hi","for":6}"#).unwrap(),
+            Request::Say {
+                text: "hi".into(),
+                from: None,
+                for_secs: Some(6),
+                priority: false,
+            }
+        );
+        assert!(
+            parse_request(r#"{"cmd":"say","text":"hi","for":7}"#)
+                .unwrap_err()
+                .contains("limit is 6")
         );
         assert!(
             parse_request(r#"{"cmd":"say","text":"hi","for":1.5}"#)

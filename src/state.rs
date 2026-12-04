@@ -1,4 +1,4 @@
-//! The mood, the line, and how long either has been on the screen.
+//! The mood, the lines, and how long either has been on the screen.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -8,11 +8,19 @@ use serde_json::{Value, json};
 
 use crate::mood::Mood;
 use crate::protocol::{self, After, Request};
-use crate::speech::{self, Phase, Reveal};
+use crate::speech;
 use crate::update;
 
-/// Lines waiting behind the one on screen.
-const QUEUE: usize = 4;
+/// Lines kept in memory. The screen shows fewer of them.
+const MEMORY: usize = 10;
+/// Lines drawn at once, newest nearest the face.
+const VISIBLE: usize = 5;
+/// A line fades once it has been here this long.
+const KEEP_MS: u64 = 15 * 60 * 1000;
+/// How long that fade takes.
+const FADE_MS: u64 = 1_000;
+/// A new line eases in over this long, so it does not pop onto the face.
+const ARRIVE_MS: u64 = 200;
 
 /// What the screen is holding.
 #[derive(Debug)]
@@ -23,8 +31,8 @@ pub struct App {
     /// Milliseconds left before the mood returns to idle. Absent holds.
     mood_hold_ms: Option<u64>,
     tick: u64,
-    line: Option<Utterance>,
-    queue: VecDeque<Pending>,
+    /// Newest first.
+    messages: VecDeque<Message>,
     last_command: Option<Instant>,
     started: Instant,
     /// Remote commit noticed at launch, plus the install record at that moment.
@@ -41,28 +49,28 @@ struct Seen {
 }
 
 #[derive(Debug)]
-struct Utterance {
-    text: String,
-    phase: Phase,
-    anim: u64,
-    from: Option<String>,
-    /// Milliseconds left once the line is held. The entrance does not spend them.
-    hold_ms: Option<u64>,
-    priority: bool,
-}
-
-#[derive(Clone, Debug)]
-struct Pending {
+struct Message {
     text: String,
     from: Option<String>,
-    hold_ms: Option<u64>,
-    priority: bool,
+    age_ms: u64,
+    /// Mouth time left. Absent once the face has stopped talking.
+    talk_ms: Option<u64>,
+    /// Set once this line has started to leave.
+    fade_ms: Option<u64>,
+    arrive_ms: u64,
 }
 
-/// The line, already wrapped for the width it will be drawn at.
+/// One line, already wrapped, plus how strongly to draw it.
+pub struct ShownLine {
+    pub rows: Vec<String>,
+    pub age: String,
+    /// 1 is the full foreground. Older lines, the entrance, and the fade sit closer to 0.
+    pub strength: f32,
+}
+
+/// The lines the screen should draw, newest first.
 pub struct Shown {
-    pub lines: Vec<String>,
-    pub reveal: Reveal,
+    pub lines: Vec<ShownLine>,
 }
 
 impl App {
@@ -74,8 +82,7 @@ impl App {
             mood_from: None,
             mood_hold_ms: None,
             tick: 0,
-            line: None,
-            queue: VecDeque::new(),
+            messages: VecDeque::new(),
             last_command: None,
             started: Instant::now(),
             seen: None,
@@ -104,26 +111,29 @@ impl App {
         self.kiosk
     }
 
-    /// The small label for whoever set the line, or the mood when the line is down.
+    /// The small label for whoever set the newest line, or the mood when the lines are down.
     #[must_use]
     pub fn caption(&self) -> Option<&str> {
-        let speaker = self.line.as_ref().and_then(|line| match line.phase {
-            Phase::Opening | Phase::Held => line.from.as_deref(),
-            Phase::Closing => None,
-        });
+        let speaker = self
+            .messages
+            .iter()
+            .find(|message| message.fade_ms.is_none())
+            .and_then(|message| message.from.as_deref());
         speaker.or(self.mood_from.as_deref())
     }
 
     /// Asleep, with nothing to say, so the loop can wait longer.
     #[must_use]
     pub fn resting(&self) -> bool {
-        self.mood == Mood::Asleep && self.line.is_none()
+        self.mood == Mood::Asleep && self.messages.is_empty()
     }
 
-    /// The mouth moves while a line is on its way up, up, or on its way out.
+    /// The mouth moves for the newest line, and only while its few seconds last.
     #[must_use]
     pub fn speaking(&self) -> bool {
-        self.line.is_some()
+        self.messages
+            .front()
+            .is_some_and(|message| message.talk_ms.is_some() && message.fade_ms.is_none())
     }
 
     /// A key on this terminal picked a mood. That clears a remote timeout.
@@ -140,51 +150,30 @@ impl App {
     /// # Errors
     /// When the text is empty, contains control characters, or is past 240 characters.
     pub fn say(&mut self, text: &str) -> Result<(), String> {
-        self.say_from(text, None, None, false).map(|_| ())
+        self.say_from(text, None, None, false)
     }
 
-    /// `true` when the line is waiting behind the one on screen.
+    /// `for_secs` is how long the mouth keeps moving. Absent means 6 seconds.
+    /// The words stay for 15 minutes either way. Longer than 6 seconds is refused.
     ///
     /// # Errors
-    /// When the text, the name, or the timeout is refused, or the queue is full.
+    /// When the text, the name, or the timeout is refused.
     pub fn say_from(
         &mut self,
         text: &str,
         from: Option<String>,
         for_secs: Option<u64>,
-        priority: bool,
-    ) -> Result<bool, String> {
-        let incoming = prepare_line(text, from, for_secs, priority)?;
-        let current = self.line.as_ref().and_then(|line| line.from.clone());
-        if self.showing() && same_speaker(&current, &incoming.from) {
-            self.replace_showing(incoming);
-            return Ok(false);
-        }
-        if self.showing() && !incoming.priority {
-            self.enqueue(incoming)?;
-            return Ok(true);
-        }
-        if self.showing() {
-            self.forget_queued(&incoming.from);
-            self.park_current();
-            self.line = Some(utterance(incoming, Phase::Opening));
-            self.touch();
-            return Ok(false);
-        }
-        // Nothing is held, or the current line is already leaving.
-        if self.line.is_none() || self.queue.is_empty() || incoming.priority {
-            self.forget_queued(&incoming.from);
-            self.line = Some(utterance(incoming, Phase::Opening));
-            self.touch();
-            return Ok(false);
-        }
-        self.enqueue(incoming)?;
-        Ok(true)
+        _priority: bool,
+    ) -> Result<(), String> {
+        let message = prepare_message(text, from, for_secs)?;
+        self.messages.push_front(message);
+        self.messages.truncate(MEMORY);
+        self.touch();
+        Ok(())
     }
 
     pub fn clear_line(&mut self) {
-        self.queue.clear();
-        self.begin_close();
+        self.begin_fade(|_| true);
     }
 
     pub fn offer_update(&mut self, rev: String) {
@@ -211,43 +200,37 @@ impl App {
         }
         self.tick = self.tick.saturating_add(steps);
         self.mood_age = self.mood_age.saturating_add(steps);
-        let outcome = {
-            let Some(line) = self.line.as_mut() else {
-                return;
-            };
-            line.anim = line.anim.saturating_add(steps);
-            let n = speech::wrap(&line.text, speech::MEASURE).len();
-            if line.phase == Phase::Opening && speech::opening_finished(line.anim, n) {
-                line.phase = Phase::Held;
-                line.anim = 0;
-                None
-            } else if line.phase == Phase::Closing && speech::closing_finished(line.anim, n) {
-                Some(())
-            } else {
-                None
-            }
-        };
-        if outcome.is_some() {
-            self.promote();
-        }
     }
 
-    /// Spend `ms` of mood and line timeouts. A finished line starts its exit.
+    /// Spend `ms` of mood and line timeouts. A line that reaches 15 minutes starts to fade.
     pub fn elapse(&mut self, ms: u64) {
         if ms == 0 {
             return;
         }
         self.decay_mood(ms);
-        self.decay_line(ms);
+        self.decay_messages(ms);
     }
 
-    /// The line as it should be drawn at `measure` columns. None once the exit has finished.
+    /// The lines to draw at `measure` columns, newest first. None when nothing is left.
     #[must_use]
     pub fn shown(&self, measure: usize) -> Option<Shown> {
-        let line = self.line.as_ref()?;
-        let lines = speech::wrap(&line.text, measure);
-        let reveal = speech::reveal(line.phase, line.anim, lines.len());
-        Some(Shown { lines, reveal })
+        let indexes = self.visible_indexes();
+        if indexes.is_empty() {
+            return None;
+        }
+        let lines = indexes
+            .into_iter()
+            .enumerate()
+            .map(|(place, index)| {
+                let message = &self.messages[index];
+                ShownLine {
+                    rows: speech::wrap(&message.text, measure),
+                    age: age_label(message.age_ms),
+                    strength: strength(message, place),
+                }
+            })
+            .collect();
+        Some(Shown { lines })
     }
 
     /// Apply a command. `After` says whether the face should exit once it has answered.
@@ -274,13 +257,7 @@ impl App {
                 for_secs,
                 priority,
             } => match self.say_from(text, from.clone(), *for_secs, *priority) {
-                Ok(waiting) => {
-                    let mut value = self.status_value();
-                    if waiting {
-                        value["queued"] = json!(true);
-                    }
-                    (value, After::Stay)
-                }
+                Ok(()) => (self.status_value(), After::Stay),
                 Err(error) => (protocol::failure(error), After::Stay),
             },
             Request::Clear { from } => match from {
@@ -330,27 +307,14 @@ impl App {
 
     fn clear_from(&mut self, name: &str) -> Result<(), String> {
         let name = protocol::check_from(name)?;
-        self.queue
-            .retain(|item| item.from.as_deref() != Some(name.as_str()));
-        let mine = self
-            .line
-            .as_ref()
-            .is_some_and(|line| line.from.as_deref() == Some(name.as_str()));
-        if mine {
-            self.begin_close();
-        } else {
-            self.touch();
-        }
+        self.begin_fade(|message| message.from.as_deref() == Some(name.as_str()));
         Ok(())
     }
 
     fn status_value(&mut self) -> Value {
         let update = self.live_update();
         let speech = self.reported_speech().map(str::to_string);
-        let from = self.line.as_ref().and_then(|line| match line.phase {
-            Phase::Opening | Phase::Held => line.from.clone(),
-            Phase::Closing => None,
-        });
+        let from = self.current().and_then(|message| message.from.clone());
         json!({
             "ok": true,
             "mood": self.mood.name(),
@@ -361,7 +325,7 @@ impl App {
             "uptime_ms": self.uptime_ms(),
             "version": env!("CARGO_PKG_VERSION"),
             "update": update,
-            "waiting": self.queue.len(),
+            "waiting": self.waiting_count(),
         })
     }
 
@@ -381,12 +345,15 @@ impl App {
         Some(seen.remote)
     }
 
-    /// The line the bot was given, while it is coming up or held. The exit no longer reports it.
+    /// The newest line that is still staying. One that is fading is already on its way out.
     fn reported_speech(&self) -> Option<&str> {
-        self.line.as_ref().and_then(|line| match line.phase {
-            Phase::Opening | Phase::Held => Some(line.text.as_str()),
-            Phase::Closing => None,
-        })
+        self.current().map(|message| message.text.as_str())
+    }
+
+    fn current(&self) -> Option<&Message> {
+        self.messages
+            .iter()
+            .find(|message| message.fade_ms.is_none() && message.age_ms < KEEP_MS)
     }
 
     fn since_ms(&self) -> Option<u64> {
@@ -405,81 +372,39 @@ impl App {
         self.last_command = Some(Instant::now());
     }
 
-    fn showing(&self) -> bool {
-        matches!(
-            self.line.as_ref().map(|line| line.phase),
-            Some(Phase::Opening | Phase::Held)
-        )
-    }
-
-    fn replace_showing(&mut self, incoming: Pending) {
-        let phase = match self.line.as_ref().map(|line| line.phase) {
-            Some(Phase::Held) => Phase::Held,
-            _ => Phase::Opening,
-        };
-        let from = incoming.from.clone();
-        self.line = Some(utterance(incoming, phase));
-        self.forget_queued(&from);
-        self.touch();
-    }
-
-    fn enqueue(&mut self, incoming: Pending) -> Result<(), String> {
-        let replacing = self
-            .queue
-            .iter()
-            .any(|item| same_speaker(&item.from, &incoming.from));
-        if !replacing && self.queue.len() >= QUEUE {
-            return Err("the queue is full".to_string());
-        }
-        self.forget_queued(&incoming.from);
-        self.queue.push_back(incoming);
-        self.touch();
-        Ok(())
-    }
-
-    fn forget_queued(&mut self, from: &Option<String>) {
-        self.queue.retain(|item| !same_speaker(&item.from, from));
-    }
-
-    /// The line on screen waits at the front. A full queue drops the oldest ordinary line.
-    fn park_current(&mut self) {
-        let Some(current) = self.line.take() else {
-            return;
-        };
-        if current.phase == Phase::Closing {
-            return;
-        }
-        if self.queue.len() == QUEUE {
-            if let Some(index) = self.queue.iter().rposition(|item| !item.priority) {
-                self.queue.remove(index);
-            } else {
-                self.queue.pop_back();
+    fn begin_fade(&mut self, leave: impl Fn(&Message) -> bool) {
+        for message in &mut self.messages {
+            if leave(message) && message.fade_ms.is_none() {
+                message.fade_ms = Some(0);
+                message.talk_ms = None;
             }
         }
-        self.queue.push_front(Pending {
-            text: current.text,
-            from: current.from,
-            hold_ms: current.hold_ms,
-            priority: current.priority,
-        });
-    }
-
-    fn begin_close(&mut self) {
-        if let Some(line) = self.line.as_mut()
-            && line.phase != Phase::Closing
-        {
-            line.phase = Phase::Closing;
-            line.anim = 0;
-            line.hold_ms = None;
-        }
         self.touch();
     }
 
-    fn promote(&mut self) {
-        self.line = self
-            .queue
-            .pop_front()
-            .map(|next| utterance(next, Phase::Opening));
+    /// Newest first, at most [`VISIBLE`], including a line that is already fading.
+    fn visible_indexes(&self) -> Vec<usize> {
+        let mut indexes = Vec::new();
+        for (index, message) in self.messages.iter().enumerate() {
+            if indexes.len() == VISIBLE {
+                break;
+            }
+            if message.age_ms < KEEP_MS || message.fade_ms.is_some() {
+                indexes.push(index);
+            }
+        }
+        indexes
+    }
+
+    fn waiting_count(&self) -> usize {
+        let visible = self.visible_indexes();
+        self.messages
+            .iter()
+            .enumerate()
+            .filter(|(index, message)| {
+                message.age_ms < KEEP_MS && message.fade_ms.is_none() && !visible.contains(index)
+            })
+            .count()
     }
 
     fn decay_mood(&mut self, ms: u64) {
@@ -496,42 +421,46 @@ impl App {
         }
     }
 
-    fn decay_line(&mut self, ms: u64) {
-        let Some(line) = self.line.as_mut() else {
-            return;
-        };
-        if line.phase != Phase::Held {
-            return;
+    fn decay_messages(&mut self, ms: u64) {
+        let on_screen = self.visible_indexes();
+        for (index, message) in self.messages.iter_mut().enumerate() {
+            message.age_ms = message.age_ms.saturating_add(ms);
+            message.arrive_ms = message.arrive_ms.saturating_add(ms);
+            if let Some(left) = message.talk_ms {
+                message.talk_ms = if left > ms { Some(left - ms) } else { None };
+            }
+            if let Some(fade) = message.fade_ms.as_mut() {
+                *fade = fade.saturating_add(ms);
+            } else if message.age_ms >= KEEP_MS && on_screen.contains(&index) {
+                // Only the time past 15 minutes belongs to the fade.
+                message.fade_ms = Some(message.age_ms - KEEP_MS);
+                message.talk_ms = None;
+            }
         }
-        let Some(left) = line.hold_ms else {
-            return;
-        };
-        if left <= ms {
-            line.phase = Phase::Closing;
-            line.anim = 0;
-            line.hold_ms = None;
-        } else {
-            line.hold_ms = Some(left - ms);
-        }
+        self.messages.retain(|message| match message.fade_ms {
+            Some(fade) => fade < FADE_MS,
+            None => message.age_ms < KEEP_MS,
+        });
     }
 }
 
-fn prepare_line(
+fn prepare_message(
     text: &str,
     from: Option<String>,
     for_secs: Option<u64>,
-    priority: bool,
-) -> Result<Pending, String> {
+) -> Result<Message, String> {
     speech::check(text)?;
     let from = match from {
         Some(name) => Some(protocol::check_from(&name)?),
         None => None,
     };
-    Ok(Pending {
+    Ok(Message {
         text: text.trim().to_string(),
         from,
-        hold_ms: hold_ms(for_secs)?,
-        priority,
+        age_ms: 0,
+        talk_ms: Some(line_hold_ms(for_secs)?),
+        fade_ms: None,
+        arrive_ms: 0,
     })
 }
 
@@ -541,19 +470,31 @@ fn hold_ms(for_secs: Option<u64>) -> Result<Option<u64>, String> {
         .transpose()
 }
 
-fn utterance(pending: Pending, phase: Phase) -> Utterance {
-    Utterance {
-        text: pending.text,
-        phase,
-        anim: 0,
-        from: pending.from,
-        hold_ms: pending.hold_ms,
-        priority: pending.priority,
+/// Absent means the mouth moves for [`protocol::SAY_FOR_LIMIT`] seconds.
+fn line_hold_ms(for_secs: Option<u64>) -> Result<u64, String> {
+    let secs = for_secs.unwrap_or(protocol::SAY_FOR_LIMIT);
+    Ok(protocol::check_say_secs(secs)?.saturating_mul(1000))
+}
+
+fn age_label(ms: u64) -> String {
+    let secs = ms / 1000;
+    if secs == 0 {
+        "now".to_string()
+    } else if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m", (secs / 60).min(15))
     }
 }
 
-fn same_speaker(left: &Option<String>, right: &Option<String>) -> bool {
-    left == right
+fn strength(message: &Message, place: usize) -> f32 {
+    let depth = 1.0 - (place as f32) * 0.14;
+    let arrive = (message.arrive_ms as f32 / ARRIVE_MS as f32).clamp(0.0, 1.0);
+    let fade = match message.fade_ms {
+        Some(fade) => 1.0 - (fade as f32 / FADE_MS as f32),
+        None => 1.0,
+    };
+    (depth * arrive * fade).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -571,93 +512,95 @@ mod tests {
         .0
     }
 
+    fn shown_text(app: &App) -> Vec<String> {
+        app.shown(64)
+            .map(|shown| {
+                shown
+                    .lines
+                    .into_iter()
+                    .map(|line| line.rows.join(" "))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     #[test]
-    fn a_line_is_reported_at_once_replaced_in_place_and_dropped_on_clear() {
+    fn a_line_is_reported_at_once_and_a_later_one_keeps_it() {
         let mut app = App::new(false);
         assert!(app.status_value()["speech"].is_null());
         assert!(app.status_value()["since_ms"].is_null());
 
         app.say("  alpha stays  ").unwrap();
         assert_eq!(app.status_value()["speech"], "alpha stays");
-        assert!(matches!(app.shown(64).unwrap().reveal, Reveal::Hairline));
+        assert_eq!(app.shown(64).unwrap().lines[0].age, "now");
 
-        app.advance(10_000);
-        assert!(matches!(app.shown(64).unwrap().reveal, Reveal::Lines(_)));
-
-        app.say("beta replaces it").unwrap();
-        assert_eq!(app.status_value()["speech"], "beta replaces it");
-        assert!(matches!(app.shown(64).unwrap().reveal, Reveal::Lines(_)));
+        app.advance(20);
+        app.say("beta stays too").unwrap();
+        app.advance(20);
+        assert_eq!(app.status_value()["speech"], "beta stays too");
+        assert_eq!(
+            shown_text(&app),
+            vec!["beta stays too".to_string(), "alpha stays".to_string()]
+        );
         assert_eq!(
             app.mood(),
             Mood::Idle,
             "saying a line leaves the mood alone"
         );
+        let newer = app.shown(64).unwrap();
+        assert!(
+            newer.lines[0].strength > newer.lines[1].strength,
+            "the older line is the quieter one"
+        );
 
         let err = app.say(&"z".repeat(241)).unwrap_err();
         assert!(err.contains("241"), "{err}");
-        assert_eq!(app.status_value()["speech"], "beta replaces it");
+        assert_eq!(app.status_value()["speech"], "beta stays too");
 
         app.clear_line();
         assert!(app.status_value()["speech"].is_null());
-        assert!(app.shown(64).is_some(), "the exit is still on screen");
-        app.advance(10_000);
+        assert!(app.shown(64).is_some(), "the fade is still on screen");
+        app.advance(63);
         assert!(app.shown(64).is_none());
     }
 
     #[test]
-    fn another_speaker_waits_and_a_priority_line_shows_now() {
+    fn ten_lines_are_remembered_and_five_are_shown() {
         let mut app = App::new(false);
-        say_as(&mut app, "claude is on", "claude");
-        let queued = say_as(&mut app, "codex is next", "codex");
-        assert_eq!(queued["speech"], "claude is on");
-        assert_eq!(queued["queued"], true);
-        assert_eq!(queued["waiting"], 1);
-
-        let now = app
-            .respond(&Request::Say {
-                text: "ada needs the screen".into(),
-                from: Some("ada".into()),
-                for_secs: None,
-                priority: true,
-            })
-            .0;
-        assert_eq!(now["speech"], "ada needs the screen");
-        assert_eq!(now["from"], "ada");
-        assert!(now.get("queued").is_none());
-
-        let (cleared, _) = app.respond(&Request::Clear {
-            from: Some("ada".into()),
-        });
-        assert!(cleared["speech"].is_null());
-        app.advance(10_000);
+        for n in 1..=11 {
+            let value = say_as(&mut app, &format!("m{n}"), &format!("s{n}"));
+            assert_eq!(value["speech"], format!("m{n}"));
+        }
         assert_eq!(
-            app.status_value()["speech"],
-            "claude is on",
-            "the line a priority say displaced comes back"
+            shown_text(&app),
+            ["m11", "m10", "m9", "m8", "m7"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
         );
-        app.clear_line();
-        app.advance(10_000);
-        assert!(
-            app.status_value()["speech"].is_null(),
-            "a clear with no name takes the queue down too"
+        assert_eq!(app.status_value()["waiting"], 5);
+
+        for name in ["s11", "s10", "s9", "s8", "s7"] {
+            let (cleared, _) = app.respond(&Request::Clear {
+                from: Some(name.into()),
+            });
+            assert_eq!(cleared["ok"], true);
+        }
+        app.advance(63);
+        assert_eq!(
+            shown_text(&app),
+            ["m6", "m5", "m4", "m3", "m2"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+            "a remembered line takes the place of one that left"
         );
+        assert!(!shown_text(&app).iter().any(|text| text == "m1"));
     }
 
     #[test]
-    fn a_full_queue_is_refused_and_timeouts_return_the_face_to_idle() {
-        let mut app = App::new(false);
-        say_as(&mut app, "one", "a");
-        for (text, name) in [("two", "b"), ("three", "c"), ("four", "d"), ("five", "e")] {
-            let value = say_as(&mut app, text, name);
-            assert_eq!(value["queued"], true, "{name}");
-        }
-        let refused = say_as(&mut app, "six", "f");
-        assert!(
-            refused["error"].as_str().unwrap().contains("queue is full"),
-            "{refused}"
-        );
-        assert_eq!(app.status_value()["speech"], "one");
-
+    fn the_mouth_stops_after_six_seconds_and_the_line_fades_at_fifteen_minutes() {
+        // One step is 16 ms. 375 steps is 6 seconds. 56250 steps is 15 minutes.
         let mut app = App::new(false);
         let (mood, _) = app.respond(&Request::Emote {
             mood: "working".into(),
@@ -672,15 +615,42 @@ mod tests {
             priority: false,
         });
         assert_eq!(line["speech"], "still here");
-        app.advance(6);
-        assert_eq!(app.status_value()["speech"], "still here");
-        assert_eq!(app.mood(), Mood::Working);
         app.advance(63);
-        assert!(app.status_value()["speech"].is_null());
+        assert_eq!(app.status_value()["speech"], "still here");
+        assert!(!app.speaking());
         assert_eq!(app.mood(), Mood::Idle);
-        assert!(app.caption().is_none());
-        app.advance(10_000);
-        assert!(app.shown(64).is_none());
+        assert_eq!(app.caption(), Some("claude"));
+
+        let (refused, _) = app.respond(&Request::Say {
+            text: "too long".into(),
+            from: None,
+            for_secs: Some(7),
+            priority: false,
+        });
+        assert!(
+            refused["error"].as_str().unwrap().contains("limit is 6"),
+            "{refused}"
+        );
+        assert_eq!(app.status_value()["speech"], "still here");
+
+        let mut app = App::new(false);
+        app.say("older").unwrap();
+        app.advance(63);
+        app.say("newer").unwrap();
+        app.advance(56_187);
+        assert_eq!(app.status_value()["speech"], "newer");
+        assert_eq!(
+            shown_text(&app),
+            vec!["newer".to_string(), "older".to_string()]
+        );
+        let fading = app.shown(64).unwrap();
+        assert!(
+            fading.lines[1].strength < fading.lines[0].strength,
+            "the line that reached 15 minutes is the one leaving"
+        );
+        app.advance(63);
+        assert_eq!(shown_text(&app), vec!["newer".to_string()]);
+        assert_eq!(app.shown(64).unwrap().lines[0].age, "15m");
     }
 
     #[test]
