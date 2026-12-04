@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::protocol::{self, Request};
+use crate::protocol::{self, After, Request};
 use crate::state::App;
 
 /// Where the face and its clients meet.
@@ -65,14 +65,16 @@ pub fn listen_at(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// Take every connection that is waiting. A quit command returns true.
-pub fn drain(listener: &UnixListener, app: &mut App) -> bool {
-    let mut quit = false;
+/// Take every connection that is waiting. A later quit or restart replaces an earlier one.
+#[must_use]
+pub fn drain(listener: &UnixListener, app: &mut App) -> After {
+    let mut after = After::Stay;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                if handle_stream(app, stream) {
-                    quit = true;
+                let next = handle_stream(app, stream);
+                if next != After::Stay {
+                    after = next;
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
@@ -80,22 +82,22 @@ pub fn drain(listener: &UnixListener, app: &mut App) -> bool {
             Err(_) => break,
         }
     }
-    quit
+    after
 }
 
 /// Read one command, write one answer, and say whether the face should exit.
-pub fn handle_stream(app: &mut App, stream: UnixStream) -> bool {
+pub fn handle_stream(app: &mut App, stream: UnixStream) -> After {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
     match read_request(&stream) {
         Ok(request) => {
-            let (value, quit) = app.respond(&request);
+            let (value, after) = app.respond(&request);
             let _ = write_value(&stream, &value);
-            quit
+            after
         }
         Err(error) => {
             let _ = write_value(&stream, &protocol::failure(error));
-            false
+            After::Stay
         }
     }
 }
@@ -132,6 +134,7 @@ fn write_request(stream: &UnixStream, request: &Request) -> Result<(), String> {
         Request::Clear => serde_json::json!({"cmd": "clear"}),
         Request::Status => serde_json::json!({"cmd": "status"}),
         Request::Quit => serde_json::json!({"cmd": "quit"}),
+        Request::Restart => serde_json::json!({"cmd": "restart"}),
     };
     write_value(stream, &line)
 }

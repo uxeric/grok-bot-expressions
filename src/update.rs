@@ -1,11 +1,13 @@
-//! Finds out whether GitHub has a newer build than the one installed.
+//! Finds a newer build, installs it, and restarts into it.
 //!
-//! `install.sh` records the commit it built. On launch, a background thread asks the
-//! repository for its HEAD. When the two differ, `status` says an update is ready.
-//! Without the record (a checkout with local changes, or `cargo run`) there is nothing
-//! to compare, so no check runs.
+//! `install.sh` records the commit it built. The face asks GitHub for HEAD in the
+//! background. When that commit is newer, the face runs the installer and execs the
+//! new binary in this same process, with the same arguments. `expressions --update`
+//! runs the installer from a shell and then asks the face to do that exec.
+//! Without an install record there is nothing to compare, so no check runs.
 
 use std::io::Read;
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -103,6 +105,44 @@ fn exit_message(status: ExitStatus) -> String {
     "the update did not finish; the previous version is still installed".to_string()
 }
 
+/// Replace this process with the binary at `exe`, passing `args` after the program name.
+///
+/// `exe` has to be the path captured before the installer replaces the file. On success
+/// this does not return.
+pub fn restart(exe: &Path, args: &[String]) -> (String, i32) {
+    use std::os::unix::process::CommandExt;
+    let error = Command::new(exe).args(args).exec();
+    (
+        format!(
+            "updated, but could not restart {} ({error}). Run expressions again.",
+            exe.display()
+        ),
+        1,
+    )
+}
+
+/// Run the installer, then exec the binary that replaced this one.
+///
+/// The path is resolved before the installer runs. Execing `/proc/self/exe` afterwards
+/// can still be the deleted inode.
+pub fn install_and_restart(args: &[String]) -> (String, i32) {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            return (
+                format!(
+                    "could not find where expressions is installed ({error}); nothing was updated."
+                ),
+                1,
+            );
+        }
+    };
+    if let Err(message) = install() {
+        return (message, 1);
+    }
+    restart(&exe, args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +161,60 @@ mod tests {
     #[test]
     fn tests_never_check_the_network() {
         assert!(spawn_check().is_none());
+    }
+
+    #[test]
+    fn restarting_after_an_update_runs_the_new_binary_that_replaced_this_one() {
+        if std::env::var_os("EXPRESSIONS_RESTART_CHILD").is_some() {
+            let url = std::env::var("EXPRESSIONS_INSTALL_URL").unwrap();
+            assert!(
+                url.starts_with("file://"),
+                "the child must not run the real installer ({url})"
+            );
+            let (message, code) = install_and_restart(&["--kiosk".to_string()]);
+            eprintln!("{message}");
+            std::process::exit(code);
+        }
+        let dir = std::env::temp_dir().join(format!("expressions-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let running = dir.join("expressions");
+        let marker = dir.join("restarted");
+        std::fs::copy(std::env::current_exe().unwrap(), &running).unwrap();
+        std::fs::write(
+            dir.join("new-expressions"),
+            format!("#!/bin/sh\necho \"$0 $*\" > '{}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("install.sh"),
+            format!(
+                "install -m755 '{}' '{}'\n",
+                dir.join("new-expressions").display(),
+                running.display()
+            ),
+        )
+        .unwrap();
+        let out = Command::new(&running)
+            .args([
+                "--exact",
+                "update::tests::restarting_after_an_update_runs_the_new_binary_that_replaced_this_one",
+                "--nocapture",
+            ])
+            .env("EXPRESSIONS_RESTART_CHILD", "1")
+            .env(
+                "EXPRESSIONS_INSTALL_URL",
+                format!("file://{}", dir.join("install.sh").display()),
+            )
+            .output()
+            .unwrap();
+        let restarted = std::fs::read_to_string(&marker).ok();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            restarted,
+            Some(format!("{} --kiosk\n", running.display())),
+            "the installed binary runs with the same arguments; stderr: {stderr}"
+        );
     }
 }

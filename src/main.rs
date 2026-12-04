@@ -1,4 +1,5 @@
 use std::io::{self, IsTerminal, Read, stdout};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use grok_bot_expressions::cli::{self, Command};
 use grok_bot_expressions::ipc::{self, SocketGuard};
 use grok_bot_expressions::keys::{self, Action};
 use grok_bot_expressions::mcp;
-use grok_bot_expressions::protocol::{self, Request};
+use grok_bot_expressions::protocol::{self, After, Request};
 use grok_bot_expressions::state::App;
 use grok_bot_expressions::theme::Watch;
 use grok_bot_expressions::ui;
@@ -47,7 +48,7 @@ fn main() -> ExitCode {
             }
         },
         Ok(Command::Update) => update_and_restart(),
-        Ok(Command::Show { kiosk }) => show(kiosk),
+        Ok(Command::Show { kiosk }) => show(&args, kiosk),
         Ok(command) => match client_request(command) {
             Ok(request) => client(request),
             Err(message) => {
@@ -62,7 +63,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn show(kiosk: bool) -> ExitCode {
+fn show(args: &[String], kiosk: bool) -> ExitCode {
     if !stdout().is_terminal() {
         eprintln!("expressions: not a terminal");
         return ExitCode::from(1);
@@ -76,19 +77,79 @@ fn show(kiosk: bool) -> ExitCode {
         }
     };
     // Drop removes the socket file, including when entering the terminal fails.
-    let _socket = SocketGuard::new(path);
+    // Taken before an exec, so the new process can bind the same path.
+    let mut socket = Some(SocketGuard::new(path));
     if let Err(err) = listener.set_nonblocking(true) {
         eprintln!("expressions: {err}");
         return ExitCode::from(1);
     }
+    // Resolved now, before an installer replaces the file. Execing the path
+    // afterwards opens the new binary, not the deleted inode of this one.
+    let exe = std::env::current_exe().ok();
     let mut app = App::new(kiosk);
-    match launch(&mut app, &listener) {
-        Ok(()) => ExitCode::SUCCESS,
+    let mut terminal = match Terminal::new(CrosstermBackend::new(stdout())) {
+        Ok(terminal) => terminal,
         Err(err) => {
             eprintln!("expressions: {err}");
-            ExitCode::from(1)
+            return ExitCode::from(1);
+        }
+    };
+    let mut watch = Watch::open();
+    let mut auto = true;
+    loop {
+        let stop = {
+            let session = match Session::enter() {
+                Ok(session) => session,
+                Err(err) => {
+                    eprintln!("expressions: {err}");
+                    return ExitCode::from(1);
+                }
+            };
+            let stop = event_loop(&mut terminal, &mut app, &listener, &mut watch, auto);
+            drop(session);
+            stop
+        };
+        let stop = match stop {
+            Ok(stop) => stop,
+            Err(err) => {
+                eprintln!("expressions: {err}");
+                return ExitCode::from(1);
+            }
+        };
+        match stop {
+            Stop::Quit => return ExitCode::SUCCESS,
+            Stop::Restart => return restart_face(socket.take(), exe.as_ref(), args),
+            Stop::Update => {
+                auto = false;
+                let before = update::installed_rev();
+                if let Err(message) = update::install() {
+                    eprintln!("expressions: {message}");
+                    continue;
+                }
+                // The installer can exit successfully and leave the recorded
+                // commit unchanged. Restarting then would run this same binary
+                // and find the same update again.
+                if update::installed_rev() == before {
+                    eprintln!("expressions: the installer left this build in place.");
+                    continue;
+                }
+                return restart_face(socket.take(), exe.as_ref(), args);
+            }
         }
     }
+}
+
+fn restart_face(socket: Option<SocketGuard>, exe: Option<&PathBuf>, args: &[String]) -> ExitCode {
+    drop(socket);
+    let Some(exe) = exe else {
+        eprintln!(
+            "expressions: could not find where expressions is installed; nothing was restarted."
+        );
+        return ExitCode::from(1);
+    };
+    let (message, code) = update::restart(exe, args);
+    eprintln!("expressions: {message}");
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
 fn client_request(command: Command) -> Result<Request, String> {
@@ -147,20 +208,33 @@ fn update_and_restart() -> ExitCode {
         eprintln!("expressions: {message}");
         return ExitCode::from(1);
     }
+    match ipc::transact(&Request::Restart) {
+        Ok(value) if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) => {
+            println!("updated. the face is restarting.");
+            return ExitCode::SUCCESS;
+        }
+        Ok(_) | Err(_) => {}
+    }
+    // A face from before restarts were a command only knows quit. A service
+    // brings that one back. A face that is not running stays stopped.
     match ipc::transact(&Request::Quit) {
-        Ok(_) => println!("updated. the face is restarting."),
-        Err(_) => println!("updated. run expressions to bring the face back."),
+        Ok(value) if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) => {
+            println!(
+                "updated. the face was asked to exit. the tty2 service starts it again; otherwise run expressions."
+            );
+        }
+        _ => println!("updated. run expressions to bring the face back."),
     }
     ExitCode::SUCCESS
 }
 
-fn launch(app: &mut App, listener: &std::os::unix::net::UnixListener) -> io::Result<()> {
-    let mut watch = Watch::open();
-    let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
-    let session = Session::enter()?;
-    let result = event_loop(&mut terminal, app, listener, &mut watch);
-    drop(session);
-    result
+/// Why the face left the event loop.
+enum Stop {
+    Quit,
+    /// The installer has already replaced the binary. Exec it.
+    Restart,
+    /// GitHub has a newer commit. Install, then exec.
+    Update,
 }
 
 /// Restores the terminal on every exit path, including a panic in the loop.
@@ -193,13 +267,18 @@ fn event_loop(
     app: &mut App,
     listener: &std::os::unix::net::UnixListener,
     watch: &mut Watch,
-) -> io::Result<()> {
-    let mut check = update::spawn_check();
+    auto: bool,
+) -> io::Result<Stop> {
+    // One attempt per process. A failed install comes back here with auto false,
+    // so a broken build does not retry on every frame.
+    let mut check = if auto { update::spawn_check() } else { None };
     let mut last = Instant::now();
     let mut next_theme = Instant::now();
     loop {
-        if ipc::drain(listener, app) {
-            break;
+        match ipc::drain(listener, app) {
+            After::Quit => return Ok(Stop::Quit),
+            After::Restart => return Ok(Stop::Restart),
+            After::Stay => {}
         }
         let now = Instant::now();
         let elapsed = u64::try_from(now.duration_since(last).as_millis()).unwrap_or(0);
@@ -216,7 +295,7 @@ fn event_loop(
             match receiver.try_recv() {
                 Ok(rev) => {
                     app.offer_update(rev);
-                    check = None;
+                    return Ok(Stop::Update);
                 }
                 Err(TryRecvError::Disconnected) => check = None,
                 Err(TryRecvError::Empty) => {}
@@ -236,10 +315,9 @@ fn event_loop(
             continue;
         }
         match keys::on_event(event) {
-            Some(Action::Quit) => break,
+            Some(Action::Quit) => return Ok(Stop::Quit),
             Some(Action::Mood(mood)) => app.emote(mood),
             None => {}
         }
     }
-    Ok(())
 }

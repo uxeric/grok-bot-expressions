@@ -8,11 +8,25 @@ use crate::mood::Mood;
 /// A command the face understands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    Emote { mood: String },
-    Say { text: String },
+    Emote {
+        mood: String,
+    },
+    Say {
+        text: String,
+    },
     Clear,
     Status,
     Quit,
+    /// The binary on disk is already the new one. Exec it in this process.
+    Restart,
+}
+
+/// What the face should do after it has answered a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    Stay,
+    Quit,
+    Restart,
 }
 
 #[derive(Deserialize)]
@@ -45,12 +59,13 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         "clear" => Ok(Request::Clear),
         "status" => Ok(Request::Status),
         "quit" => Ok(Request::Quit),
+        "restart" => Ok(Request::Restart),
         "" => Err(
             "the face expected one json line (cmd is emote, say, clear, status, or quit)"
                 .to_string(),
         ),
         other => Err(format!(
-            "unknown command `{other}` (expected emote, say, clear, status, or quit)"
+            "unknown command `{other}` (expected emote, say, clear, status, quit, or restart)"
         )),
     }
 }

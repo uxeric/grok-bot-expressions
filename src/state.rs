@@ -5,7 +5,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::mood::Mood;
-use crate::protocol::{self, Request};
+use crate::protocol::{self, After, Request};
 use crate::speech::{self, Phase, Reveal};
 
 /// What the screen is holding.
@@ -148,32 +148,36 @@ impl App {
         Some(Shown { lines, reveal })
     }
 
-    /// Apply a command. The bool is true when the face should exit after answering.
+    /// Apply a command. `After` says whether the face should exit once it has answered.
     #[must_use]
-    pub fn respond(&mut self, request: &Request) -> (Value, bool) {
+    pub fn respond(&mut self, request: &Request) -> (Value, After) {
         match request {
             Request::Emote { mood } => match Mood::parse(mood) {
                 Some(mood) => {
                     self.emote(mood);
-                    (self.status_value(), false)
+                    (self.status_value(), After::Stay)
                 }
                 None => (
                     protocol::failure(format!("unknown mood `{mood}` ({})", Mood::LIST)),
-                    false,
+                    After::Stay,
                 ),
             },
             Request::Say { text } => match self.say(text) {
-                Ok(()) => (self.status_value(), false),
-                Err(error) => (protocol::failure(error), false),
+                Ok(()) => (self.status_value(), After::Stay),
+                Err(error) => (protocol::failure(error), After::Stay),
             },
             Request::Clear => {
                 self.clear_line();
-                (self.status_value(), false)
+                (self.status_value(), After::Stay)
             }
-            Request::Status => (self.status_value(), false),
+            Request::Status => (self.status_value(), After::Stay),
             Request::Quit => {
                 self.touch();
-                (self.status_value(), true)
+                (self.status_value(), After::Quit)
+            }
+            Request::Restart => {
+                self.touch();
+                (self.status_value(), After::Restart)
             }
         }
     }
@@ -211,6 +215,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::After;
 
     #[test]
     fn a_line_is_reported_at_once_replaced_in_place_and_dropped_on_clear() {
@@ -248,10 +253,10 @@ mod tests {
     #[test]
     fn an_unknown_mood_is_refused_and_an_update_shows_up_in_status() {
         let mut app = App::new(false);
-        let (value, quit) = app.respond(&Request::Emote {
+        let (value, after) = app.respond(&Request::Emote {
             mood: "happy".into(),
         });
-        assert!(!quit);
+        assert_eq!(after, After::Stay);
         assert!(value["error"].as_str().unwrap().contains("unknown mood"));
         assert_eq!(app.mood(), Mood::Idle);
 
@@ -264,16 +269,20 @@ mod tests {
         assert!(app.mood_age() >= 30);
 
         app.offer_update("abc1234".to_string());
-        let (value, quit) = app.respond(&Request::Status);
-        assert!(!quit);
+        let (value, after) = app.respond(&Request::Status);
+        assert_eq!(after, After::Stay);
         assert_eq!(value["update"], "abc1234");
         assert!(value["since_ms"].as_u64().is_some());
         let sentence = protocol::sentence(&value).unwrap();
         assert!(sentence.contains("abc1234"), "{sentence}");
 
-        let (value, quit) = app.respond(&Request::Quit);
-        assert!(quit);
+        let (value, after) = app.respond(&Request::Quit);
+        assert_eq!(after, After::Quit);
         assert_eq!(value["ok"], true);
         assert_eq!(value["mood"], "alert");
+
+        let (value, after) = app.respond(&Request::Restart);
+        assert_eq!(after, After::Restart);
+        assert_eq!(value["ok"], true);
     }
 }

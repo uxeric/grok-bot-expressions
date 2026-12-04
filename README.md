@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/uxeric/grok-bot-expressions/HEAD/in
 - It builds `expressions` from source into `~/.local/bin/expressions`, no root needed, and offers to install Rust if you don't have it.
 - From a checkout, `./install.sh` builds that checkout instead of downloading.
 - Take tty2 for the face with the same line and `--kiosk`. It installs [cage](https://github.com/cage-kiosk/cage) if you don't have it, enables lingering so the face can start at boot, and disables the login prompt on tty2. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F2</kbd> is the face. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F1</kbd> is the desktop.
-- When there's a newer version on GitHub, `status` says so. `expressions --update` installs it and asks the face to exit, so the kiosk service starts the new one. Running the curl line again does the same. It rebuilds only when there's something new; `--force` rebuilds anyway.
+- When GitHub has a newer commit, the running face installs it and starts that build in place. `expressions --update` does the same from a shell, whether the face was started from a shell or by the tty2 service. If the install does not finish, `status` still names the commit. Running the curl line again installs it too. It rebuilds only when there's something new; `--force` rebuilds anyway.
 - `./install.sh --uninstall` removes it, puts the login prompt back on tty2, and `./install.sh --help` lists the settings.
 
 ```sh
@@ -66,7 +66,7 @@ expressions status          # what the face is showing
 expressions mcp             # speak MCP on stdin and stdout
 expressions quit            # ask the face to exit
 expressions --list          # the mood names
-expressions --update        # download and install the latest version
+expressions --update        # install the latest build and restart the face
 ```
 
 A second `say` replaces the line. The mood stays what it was. `clear` takes the line down and leaves the mood. Anything past 240 characters is refused, so the bot rewrites it. `emote`, `say`, `clear`, `status`, and `quit` talk to a face that is already running, over a unix socket.
@@ -149,7 +149,7 @@ Another client uses the config under [MCP](#mcp), and the same text in that clie
 
 ## Keys
 
-These work when you run `expressions` in a terminal. The kiosk ignores the keyboard. `expressions quit` asks the process to exit, and the tty2 service starts it again, which is how an update lands. `sudo systemctl stop grok-bot-expressions` stops the service.
+These work when you run `expressions` in a terminal. The kiosk ignores the keyboard. `expressions quit` asks the process to exit. With the tty2 service, systemd starts the face again. `sudo systemctl stop grok-bot-expressions` stops the service.
 
 | Action | Keys |
 |---|---|
@@ -197,7 +197,7 @@ cargo test
 | `src/mcp.rs` | MCP on stdin and stdout |
 | `src/protocol.rs` | The JSON line, and the sentence the bot hears |
 | `src/keys.rs` | Keys to actions |
-| `src/update.rs` | The check for a newer version |
+| `src/update.rs` | The check, the install, and the restart into the new build |
 | `install.sh` | Build and install, the tty2 service, uninstall |
 
 | Variable | Does |

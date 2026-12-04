@@ -49,9 +49,10 @@ A line stays up until the next one or a clear. Anything past 240 characters is
 refused. The face listens on a unix socket; the commands above, and the MCP
 tools, all write to it. The socket is $XDG_RUNTIME_DIR/grok-bot-expressions/sock.
 
-When there's a newer version on GitHub, status says so. expressions --update
-installs it and, if the face is up, asks it to exit so a kiosk service can
-start the new one.
+When GitHub has a newer commit, the running face installs it and starts that
+build in place, with the same arguments. expressions --update does this from
+a shell: it installs, then asks the face to restart. A face that is not
+running stays stopped until you start it.
 
 Environment:
   EXPRESSIONS_SOCKET            socket path, instead of the default
