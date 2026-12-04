@@ -1,0 +1,14 @@
+//! A face for Grok Bot, and the socket and MCP server that drive it.
+
+pub mod cli;
+pub mod face;
+pub mod ipc;
+pub mod keys;
+pub mod mcp;
+pub mod mood;
+pub mod protocol;
+pub mod speech;
+pub mod state;
+pub mod theme;
+pub mod ui;
+pub mod update;
