@@ -32,6 +32,10 @@ The project is `grok-bot-expressions`. The command is `expressions`.
 
 `expressions` keeps a face on the screen. The eyes are the whole product. A line appears underneath when there is something to say, and it stays there. The head is the Omarchy foreground. The eyes are black. The field is black.
 
+<p align="center">
+<img src="assets/readme/face.png" width="640" alt="The face as the terminal draws it: a round head, two vertical eyes, and under it the line: the build is finished.">
+</p>
+
 <img src="assets/readme/divider.svg" width="100%" alt="">
 
 ## Install
