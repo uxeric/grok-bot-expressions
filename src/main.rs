@@ -1,4 +1,6 @@
 use std::io::{self, IsTerminal, Read, stdout};
+use std::net::TcpListener;
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::TryRecvError;
@@ -48,9 +50,9 @@ fn main() -> ExitCode {
             }
         },
         Ok(Command::Update) => update_and_restart(),
-        Ok(Command::Show { kiosk }) => show(&args, kiosk),
+        Ok(Command::Show { kiosk, listen }) => show(&args, kiosk, listen),
         Ok(command) => match client_request(command) {
-            Ok(request) => client(request),
+            Ok((request, json)) => client(request, json),
             Err(message) => {
                 eprintln!("expressions: {message}");
                 ExitCode::from(1)
@@ -63,11 +65,26 @@ fn main() -> ExitCode {
     }
 }
 
-fn show(args: &[String], kiosk: bool) -> ExitCode {
+fn show(args: &[String], kiosk: bool, listen: Option<String>) -> ExitCode {
     if !stdout().is_terminal() {
         eprintln!("expressions: not a terminal");
         return ExitCode::from(1);
     }
+    let listen = listen.or_else(|| {
+        std::env::var("EXPRESSIONS_LISTEN")
+            .ok()
+            .filter(|value| !value.is_empty())
+    });
+    let token = match listen.as_ref() {
+        Some(_) => match std::env::var("EXPRESSIONS_TOKEN") {
+            Ok(token) if !token.is_empty() && !token.chars().any(char::is_control) => Some(token),
+            _ => {
+                eprintln!("expressions: the TCP port needs EXPRESSIONS_TOKEN");
+                return ExitCode::from(1);
+            }
+        },
+        None => None,
+    };
     let path = ipc::socket_path();
     let listener = match ipc::listen_at(&path) {
         Ok(listener) => listener,
@@ -83,6 +100,16 @@ fn show(args: &[String], kiosk: bool) -> ExitCode {
         eprintln!("expressions: {err}");
         return ExitCode::from(1);
     }
+    let mut tcp = match listen.as_deref() {
+        Some(addr) => match ipc::listen_tcp(addr) {
+            Ok(listener) => Some(listener),
+            Err(message) => {
+                eprintln!("expressions: {message}");
+                return ExitCode::from(1);
+            }
+        },
+        None => None,
+    };
     // Resolved now, before an installer replaces the file. Execing the path
     // afterwards opens the new binary, not the deleted inode of this one.
     let exe = std::env::current_exe().ok();
@@ -105,7 +132,14 @@ fn show(args: &[String], kiosk: bool) -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            let stop = event_loop(&mut terminal, &mut app, &listener, &mut watch, auto);
+            let stop = event_loop(
+                &mut terminal,
+                &mut app,
+                &listener,
+                tcp.as_ref().zip(token.as_deref()),
+                &mut watch,
+                auto,
+            );
             drop(session);
             stop
         };
@@ -118,7 +152,10 @@ fn show(args: &[String], kiosk: bool) -> ExitCode {
         };
         match stop {
             Stop::Quit => return ExitCode::SUCCESS,
-            Stop::Restart => return restart_face(socket.take(), exe.as_ref(), args),
+            Stop::Restart => {
+                drop(tcp.take());
+                return restart_face(socket.take(), exe.as_ref(), args);
+            }
             Stop::Update => {
                 auto = false;
                 let before = update::installed_rev();
@@ -133,6 +170,7 @@ fn show(args: &[String], kiosk: bool) -> ExitCode {
                     eprintln!("expressions: the installer left this build in place.");
                     continue;
                 }
+                drop(tcp.take());
                 return restart_face(socket.take(), exe.as_ref(), args);
             }
         }
@@ -152,14 +190,41 @@ fn restart_face(socket: Option<SocketGuard>, exe: Option<&PathBuf>, args: &[Stri
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
-fn client_request(command: Command) -> Result<Request, String> {
+fn client_request(command: Command) -> Result<(Request, bool), String> {
     match command {
-        Command::Emote(mood) => Ok(Request::Emote { mood }),
-        Command::Say(Some(text)) => Ok(Request::Say { text }),
-        Command::Say(None) => Ok(Request::Say { text: read_line()? }),
-        Command::Clear => Ok(Request::Clear),
-        Command::Status => Ok(Request::Status),
-        Command::Quit => Ok(Request::Quit),
+        Command::Emote {
+            mood,
+            from,
+            for_secs,
+        } => Ok((
+            Request::Emote {
+                mood,
+                from,
+                for_secs,
+            },
+            false,
+        )),
+        Command::Say {
+            text,
+            from,
+            for_secs,
+            priority,
+        } => Ok((
+            Request::Say {
+                text: match text {
+                    Some(text) => text,
+                    None => read_line()?,
+                },
+                from,
+                for_secs,
+                priority,
+            },
+            false,
+        )),
+        Command::Clear { from } => Ok((Request::Clear { from }, false)),
+        Command::Status { json } => Ok((Request::Status, json)),
+        Command::Ping => Ok((Request::Ping, false)),
+        Command::Quit => Ok((Request::Quit, false)),
         Command::Show { .. }
         | Command::Mcp
         | Command::Update
@@ -180,10 +245,12 @@ fn read_line() -> Result<String, String> {
     Ok(text)
 }
 
-fn client(request: Request) -> ExitCode {
+fn client(request: Request, json: bool) -> ExitCode {
     match ipc::transact(&request) {
         Ok(value) if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) => {
-            if let Some(sentence) = protocol::sentence(&value) {
+            if json {
+                println!("{value}");
+            } else if let Some(sentence) = protocol::sentence(&value) {
                 println!("{sentence}");
             }
             ExitCode::SUCCESS
@@ -244,6 +311,7 @@ struct Session {
 
 impl Session {
     fn enter() -> io::Result<Self> {
+        claim_foreground();
         execute!(stdout(), EnterAlternateScreen, Hide)?;
         if let Err(err) = enable_raw_mode() {
             let _ = execute!(stdout(), Show, LeaveAlternateScreen);
@@ -262,10 +330,35 @@ impl Drop for Session {
     }
 }
 
+/// Become the foreground process group of this terminal.
+///
+/// An in-place restart keeps the same process id, but the installer can leave
+/// the shell holding the keyboard. Ignoring `SIGTTOU` lets the call succeed
+/// when this group is in the background.
+fn claim_foreground() {
+    let Ok(tty) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+    else {
+        return;
+    };
+    // SAFETY: this runs on the main thread, before the update check starts another.
+    // The previous SIGTTOU action is restored before the function returns.
+    unsafe {
+        let previous = libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+        if previous != libc::SIG_ERR {
+            let _ = libc::tcsetpgrp(tty.as_raw_fd(), libc::getpgrp());
+            libc::signal(libc::SIGTTOU, previous);
+        }
+    }
+}
+
 fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
     listener: &std::os::unix::net::UnixListener,
+    tcp: Option<(&TcpListener, &str)>,
     watch: &mut Watch,
     auto: bool,
 ) -> io::Result<Stop> {
@@ -275,7 +368,7 @@ fn event_loop(
     let mut last = Instant::now();
     let mut next_theme = Instant::now();
     loop {
-        match ipc::drain(listener, app) {
+        match ipc::drain(listener, tcp, app) {
             After::Quit => return Ok(Stop::Quit),
             After::Restart => return Ok(Stop::Restart),
             After::Stay => {}
@@ -284,7 +377,16 @@ fn event_loop(
         let elapsed = u64::try_from(now.duration_since(last).as_millis()).unwrap_or(0);
         let steps = (elapsed / 16).min(8);
         if steps > 0 {
-            app.advance(steps);
+            app.tick_motion(steps);
+        }
+        // A capped frame still spends its whole wait on timeouts, and `last`
+        // jumps forward so that wait is not counted again. Shorter frames keep
+        // the spare milliseconds for the next tick.
+        if steps == 8 {
+            app.elapse(elapsed);
+            last = now;
+        } else if steps > 0 {
+            app.elapse(steps * 16);
             last += Duration::from_millis(steps * 16);
         }
         if now >= next_theme {

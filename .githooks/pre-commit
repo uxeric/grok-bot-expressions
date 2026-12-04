@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Display version is Cargo.toml's version, shown by `expressions --version`
+# and in the corner of the face via env!("CARGO_PKG_VERSION").
+# Scheme: ../knowledge-base/practices/versioning.md
+# Exempt: markdown, assets/readme/, and this hook directory.
+# The check starts once HEAD's version is tagged v<version>. Until that tag
+# exists — or on a clone that never fetched tags — the hook does nothing.
+#
+# Turn it on once per clone: git config core.hooksPath .githooks
+set -euo pipefail
+
+shipped=$(git diff --cached --name-only | grep -vE '\.md$|^assets/readme/|^\.githooks/' || true)
+[ -z "$shipped" ] && exit 0
+
+version() { sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1; }
+new=$(git show :Cargo.toml | version)
+old=$(git show HEAD:Cargo.toml 2> /dev/null | version || true)
+[ -z "$old" ] && exit 0
+git rev-parse -q --verify "refs/tags/v$old" > /dev/null || exit 0
+
+if [ "$new" = "$old" ] || [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ]; then
+    echo "pre-commit: shipped files changed but Cargo.toml's version did not go up (was $old, now $new)." >&2
+    echo "Bump it: x.0.0 for an overhaul, x.y.0 for a feature, x.y.z for anything else, then stage Cargo.toml and Cargo.lock." >&2
+    echo "Changed:" >&2
+    echo "$shipped" >&2
+    exit 1
+fi

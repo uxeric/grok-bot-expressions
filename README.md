@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/uxeric/grok-bot-expressions/HEAD/in
 - It builds `expressions` from source into `~/.local/bin/expressions`, no root needed, and offers to install Rust if you don't have it.
 - From a checkout, `./install.sh` builds that checkout instead of downloading.
 - Take tty2 for the face with the same line and `--kiosk`. It installs [cage](https://github.com/cage-kiosk/cage) if you don't have it, enables lingering so the face can start at boot, and disables the login prompt on tty2. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F2</kbd> is the face. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F1</kbd> is the desktop.
-- When GitHub has a newer commit, the running face installs it and starts that build in place. `expressions --update` does the same from a shell, whether the face was started from a shell or by the tty2 service. If the install does not finish, `status` still names the commit. Running the curl line again installs it too. It rebuilds only when there's something new; `--force` rebuilds anyway.
+- When GitHub has a newer commit, the running face installs it and starts that build in place, as the foreground of the terminal it was launched on. A face started in a shell comes back in that shell. The tty2 service is what keeps it on tty2 across a reboot. `expressions --update` does the same from a shell. If the install does not finish, `status` still names the commit, and it drops that note once `installed-rev` has moved on. Running the curl line again installs it too. It rebuilds only when there's something new; `--force` rebuilds anyway.
 - `./install.sh --uninstall` removes it, puts the login prompt back on tty2, and `./install.sh --help` lists the settings.
 
 ```sh
@@ -57,19 +57,28 @@ curl -fsSL https://raw.githubusercontent.com/uxeric/grok-bot-expressions/HEAD/in
 ## Use
 
 ```sh
-expressions                 # the face, in this terminal
-expressions --kiosk         # the same, ignoring the keyboard
-expressions emote thinking  # set the mood
+expressions                          # the face, in this terminal
+expressions --kiosk                  # the same, ignoring the keyboard
+expressions --listen 100.1.2.3:7878  # also open a TCP port; set EXPRESSIONS_TOKEN
+expressions emote thinking           # set the mood
 expressions say the build is finished
-expressions clear           # take the line down
-expressions status          # what the face is showing
-expressions mcp             # speak MCP on stdin and stdout
-expressions quit            # ask the face to exit
-expressions --list          # the mood names
-expressions --update        # install the latest build and restart the face
+expressions clear                    # take the line down
+expressions status                   # what the face is showing
+expressions status --json            # the same facts, one json object
+expressions ping                     # the version, if the face is up
+expressions mcp                      # speak MCP on stdin and stdout
+expressions quit                     # ask the face to exit
+expressions --list                   # the mood names
+expressions --update                 # install the latest build and restart the face
 ```
 
-A second `say` replaces the line. The mood stays what it was. `clear` takes the line down and leaves the mood. Anything past 240 characters is refused, so the bot rewrites it. `emote`, `say`, `clear`, `status`, and `quit` talk to a face that is already running, over a unix socket.
+`emote` and `say` take `--from <name>` and `--for <seconds>`. The name is a small label in the corner. On `say`, `--for 30` clears the line 30 seconds after it is up. On `emote`, the mood returns to idle after 30 seconds. `say` also takes `--priority`, which shows that line now.
+
+A later `say` from you replaces your line. A line from someone else waits behind it. The queue holds 4, and a fifth ordinary line is refused. `--priority` shows that line now; if the queue is already full, the oldest waiting line is dropped to make room. `clear` takes the speech area down, queue included. `clear --from <name>` takes down that speaker and leaves the rest. Anything past 240 characters is refused, so the bot rewrites it.
+
+`emote`, `say`, `clear`, `status`, `ping`, and `quit` talk to a face that is already running. On this machine that is the unix socket. `--listen` opens a TCP port beside it, for a bot that cannot reach the socket. Every line on that port carries `"token"`. Set `EXPRESSIONS_TOKEN` to a long random string, and bind a Tailscale address. The unix socket is mode `0600`, which is its check.
+
+`status --json` is one object: `mood`, `speech`, `from`, `mood_from`, `version`, `update`, `uptime_ms`, `since_ms`, and `waiting`. `update` is null once `installed-rev` no longer matches the commit status first reported. `ping` answers `{"ok":true,"version":"…"}`.
 
 With nothing to say, the face sits a little above center. The line is a column about 64 characters wide, left aligned, under the face. The first one grows up from a hairline. The next one changes the words in place.
 
@@ -93,7 +102,7 @@ While a line is up, the mouth opens and closes. The mood stays what you set.
 
 ## MCP
 
-`expressions mcp` is a stdio MCP server. It forwards four tools to the face that is already on the screen.
+`expressions mcp` is a stdio MCP server. It forwards the face's tools to the face that is already on the screen. `ping` reads the version.
 
 ```json
 {
@@ -108,10 +117,11 @@ While a line is up, the mouth opens and closes. The mood stays what you set.
 
 | Tool | What it does |
 |---|---|
-| `emote` | Sets the mood |
-| `say` | Puts up one line. A later call replaces it |
-| `clear` | Takes the line down |
-| `status` | The mood, the line, how long since the last command, and whether an update is waiting |
+| `emote` | Sets the mood. `from` names who did, and `for` is seconds until idle |
+| `say` | Puts up one line. `from`, `for`, and `priority` match the shell command |
+| `clear` | Takes the line down. `from` limits that to one speaker |
+| `status` | The mood, the line, who set them, uptime, and whether an update is still waiting |
+| `ping` | The face is up, and this is its version |
 
 The tools answer in a sentence. A refusal comes back as a tool error, including a line that is too long and a face that is not running.
 
@@ -128,9 +138,9 @@ Save this as `~/.grok/rules/expressions.md`:
 ```text
 With emote, say, clear, and status in your tool list, drive the face on every task. Without those tools, do the task.
 
-emote as the work changes: thinking while you figure it out, working while you change something, attentive while you wait on the user, concerned when something is wrong, alert when it failed and needs a person, pleased when it landed, idle when you are up with nothing in hand, asleep only when you are idle and the user is away. alert stays up until you set another mood.
+emote as the work changes: thinking while you figure it out, working while you change something, attentive while you wait on the user, concerned when something is wrong, alert when it failed and needs a person, pleased when it landed, idle when you are up with nothing in hand, asleep only when you are idle and the user is away. alert stays up until you set another mood. Pass for, in seconds, when the mood should fall back to idle on its own.
 
-say one sentence, at most 240 characters, for what you are doing, what finished, or what broke. A short answer can be that sentence. The chat keeps the full answer. A later say replaces the line. clear when that sentence is no longer true.
+say one sentence, at most 240 characters, for what you are doing, what finished, or what broke. A short answer can be that sentence. The chat keeps the full answer. Pass from as your name. A later say from you replaces your line. Another bot's line waits, and priority shows yours now. Pass for, in seconds, when the line should clear itself. clear when that sentence is no longer true.
 
 If a call says the face is not running, continue the task.
 ```
@@ -162,7 +172,7 @@ These work when you run `expressions` in a terminal. The kiosk ignores the keybo
 
 > [!NOTE]
 > **Where does the socket live?**<br>
-> `$XDG_RUNTIME_DIR/grok-bot-expressions/sock`, mode `0600`. The kiosk sets `XDG_RUNTIME_DIR` because a system unit does not get one. `EXPRESSIONS_SOCKET` points somewhere else.
+> `$XDG_RUNTIME_DIR/grok-bot-expressions/sock`, mode `0600`. The kiosk sets `XDG_RUNTIME_DIR` because a system unit does not get one. `EXPRESSIONS_SOCKET` points somewhere else. `EXPRESSIONS_LISTEN` and `EXPRESSIONS_TOKEN` open the TCP port. The tty2 unit does not inherit your shell, so a kiosk that should listen needs those two lines in a drop-in: `sudo systemctl edit grok-bot-expressions`.
 
 > [!WARNING]
 > **The rim went red.**<br>
@@ -184,16 +194,18 @@ cargo build --release             # target/release/expressions
 cargo test
 ```
 
+`.githooks/pre-commit` refuses a commit of shipped files unless `Cargo.toml`'s version went up. It stays quiet until that version is tagged `v<version>`. Turn it on with `git config core.hooksPath .githooks`.
+
 | Path | What it is |
 |---|---|
-| `src/main.rs` | The terminal, the clock, the socket accept loop |
+| `src/main.rs` | The terminal, the clock, the accept loop |
 | `src/cli.rs` | Arguments and `--help` |
-| `src/state.rs` | The mood, the line, the clocks |
+| `src/state.rs` | The mood, the line, the queue, the clocks |
 | `src/face.rs` | The head, the eyes, the mouth |
 | `src/ui.rs` | Field, face, line, alert rim |
 | `src/speech.rs` | The 240 character limit, the wrap, the hairline |
 | `src/theme.rs` | Foreground and muted from the Omarchy theme. Alert red is fixed |
-| `src/ipc.rs` | The unix socket |
+| `src/ipc.rs` | The unix socket, and the TCP port |
 | `src/mcp.rs` | MCP on stdin and stdout |
 | `src/protocol.rs` | The JSON line, and the sentence the bot hears |
 | `src/keys.rs` | Keys to actions |
@@ -203,6 +215,8 @@ cargo test
 | Variable | Does |
 |---|---|
 | `EXPRESSIONS_SOCKET` | Socket path, instead of the default |
+| `EXPRESSIONS_LISTEN` | TCP address, for example a Tailscale IP and port |
+| `EXPRESSIONS_TOKEN` | Required when that port is open. A long random string |
 | `EXPRESSIONS_NO_UPDATE_CHECK=1` | Skips the check for a newer version on GitHub |
 | `EXPRESSIONS_REPO` | Git URL the update check asks |
 | `EXPRESSIONS_INSTALL_URL` | Installer the update runs |

@@ -23,15 +23,27 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 /// The short commit `install.sh` built, if it recorded one.
 #[must_use]
 pub fn installed_rev() -> Option<String> {
-    let rev = std::fs::read_to_string(ipc::data_dir().join("installed-rev")).ok()?;
-    let rev = rev.trim();
-    (!rev.is_empty()).then(|| rev.to_string())
+    read_rev_file(&ipc::data_dir().join("installed-rev"))
 }
 
 /// Hashes of different lengths name the same commit when one starts with the other.
 #[must_use]
 pub fn is_newer(installed: &str, remote: &str) -> bool {
     !remote.starts_with(installed) && !installed.starts_with(remote)
+}
+
+/// The install record at `path`, if it names a commit.
+#[must_use]
+pub fn read_rev_file(path: &Path) -> Option<String> {
+    let rev = std::fs::read_to_string(path).ok()?;
+    let rev = rev.trim();
+    (!rev.is_empty()).then(|| rev.to_string())
+}
+
+/// Two non-empty hashes name one commit, including when one is a prefix.
+#[must_use]
+pub fn same_commit(left: &str, right: &str) -> bool {
+    !left.is_empty() && !right.is_empty() && !is_newer(left, right)
 }
 
 /// Starts the check in the background. The receiver gets the remote short hash
@@ -156,6 +168,9 @@ mod tests {
             "a longer local hash of the same commit"
         );
         assert!(!is_newer("df4f736", "df4f736a"));
+        assert!(same_commit("df4f736", "df4f7361"));
+        assert!(!same_commit("", "df4f736"));
+        assert!(!same_commit("df4f736", "6159bba"));
     }
 
     #[test]

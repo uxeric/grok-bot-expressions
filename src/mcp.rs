@@ -1,4 +1,4 @@
-//! MCP over stdio. The server forwards four tools to the face and prints nothing else.
+//! MCP over stdio. The server forwards the face's tools and prints nothing else.
 
 use std::io::{self, BufRead, Write};
 
@@ -15,9 +15,9 @@ const PROTOCOL: &str = "2025-11-25";
 const INSTRUCTIONS: &str = "\
 With emote, say, clear, and status in your tool list, drive the face on every task. Without those tools, do the task.\n\
 \n\
-emote as the work changes: thinking while you figure it out, working while you change something, attentive while you wait on the user, concerned when something is wrong, alert when it failed and needs a person, pleased when it landed, idle when you are up with nothing in hand, asleep only when you are idle and the user is away. alert stays up until you set another mood.\n\
+emote as the work changes: thinking while you figure it out, working while you change something, attentive while you wait on the user, concerned when something is wrong, alert when it failed and needs a person, pleased when it landed, idle when you are up with nothing in hand, asleep only when you are idle and the user is away. alert stays up until you set another mood. Pass for, in seconds, when the mood should fall back to idle on its own.\n\
 \n\
-say one sentence, at most 240 characters, for what you are doing, what finished, or what broke. A short answer can be that sentence. The chat keeps the full answer. A later say replaces the line. clear when that sentence is no longer true.\n\
+say one sentence, at most 240 characters, for what you are doing, what finished, or what broke. A short answer can be that sentence. The chat keeps the full answer. Pass from as your name. A later say from you replaces your line. Another bot's line waits, and priority shows yours now. Pass for, in seconds, when the line should clear itself. clear when that sentence is no longer true.\n\
 \n\
 If a call says the face is not running, continue the task.\n\
 ";
@@ -121,6 +121,10 @@ fn tools() -> Vec<Value> {
         "enum": Mood::ALL.iter().map(|mood| mood.name()).collect::<Vec<_>>(),
         "description": "The pose to hold."
     });
+    let from = json!({
+        "type": "string",
+        "description": "Your name. It is shown on the face. A later call from you replaces yours."
+    });
     vec![
         tool(
             "emote",
@@ -130,18 +134,36 @@ fn tools() -> Vec<Value> {
             ),
             json!({
                 "type": "object",
-                "properties": { "mood": mood },
+                "properties": {
+                    "mood": mood,
+                    "from": from,
+                    "for": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Seconds until the mood returns to idle."
+                    }
+                },
                 "required": ["mood"],
                 "additionalProperties": false
             }),
         ),
         tool(
             "say",
-            "Put up one sentence of at most 240 characters: what you are doing, what finished, or what broke. A later call replaces the line. The line stays until clear.",
+            "Put up one sentence of at most 240 characters: what you are doing, what finished, or what broke. A later call from you replaces your line. Another bot's line waits. priority shows this one now.",
             json!({
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "description": "The line to show." }
+                    "text": { "type": "string", "description": "The line to show." },
+                    "from": from,
+                    "for": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Seconds the line stays up once it is on screen."
+                    },
+                    "priority": {
+                        "type": "boolean",
+                        "description": "Show this line now. The line it replaces waits."
+                    }
                 },
                 "required": ["text"],
                 "additionalProperties": false
@@ -149,12 +171,21 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "clear",
-            "Take the line down when that sentence is no longer true. The mood stays.",
-            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            "Take the line down when that sentence is no longer true. Pass from to take down only your line. The mood stays.",
+            json!({
+                "type": "object",
+                "properties": { "from": from },
+                "additionalProperties": false
+            }),
         ),
         tool(
             "status",
-            "Read the mood, the line, how long since the last command, and whether an update is waiting.",
+            "Read the mood, the line, who set them, how long the face has been up, and whether an update is still waiting.",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        ),
+        tool(
+            "ping",
+            "Check that the face is running and read its version.",
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         ),
     ]
@@ -180,6 +211,35 @@ fn tools_call(params: &Value, face: &mut impl FnMut(&Request) -> Value) -> Value
     }
 }
 
+fn optional_from(args: &Value) -> Result<Option<String>, String> {
+    match args.get("from") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => Ok(Some(protocol::check_from(name)?)),
+        Some(_) => Err("from needs a name".to_string()),
+    }
+}
+
+fn optional_for(args: &Value) -> Result<Option<u64>, String> {
+    match args.get("for") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => {
+            let secs = number
+                .as_u64()
+                .ok_or_else(|| "for needs a whole number of seconds".to_string())?;
+            Ok(Some(protocol::check_secs(secs)?))
+        }
+        Some(_) => Err("for needs a whole number of seconds".to_string()),
+    }
+}
+
+fn optional_priority(args: &Value) -> Result<bool, String> {
+    match args.get("priority") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err("priority is true or false".to_string()),
+    }
+}
+
 fn tool_request(name: &str, args: &Value) -> Result<Request, String> {
     match name {
         "emote" => {
@@ -191,14 +251,26 @@ fn tool_request(name: &str, args: &Value) -> Result<Request, String> {
             if mood.is_empty() {
                 return Err(format!("emote needs a mood ({})", Mood::LIST));
             }
-            Ok(Request::Emote { mood })
+            Ok(Request::Emote {
+                mood,
+                from: optional_from(args)?,
+                for_secs: optional_for(args)?,
+            })
         }
         "say" => match args.get("text") {
-            Some(Value::String(text)) => Ok(Request::Say { text: text.clone() }),
+            Some(Value::String(text)) => Ok(Request::Say {
+                text: text.clone(),
+                from: optional_from(args)?,
+                for_secs: optional_for(args)?,
+                priority: optional_priority(args)?,
+            }),
             _ => Err("say needs text".to_string()),
         },
-        "clear" => Ok(Request::Clear),
+        "clear" => Ok(Request::Clear {
+            from: optional_from(args)?,
+        }),
         "status" => Ok(Request::Status),
+        "ping" => Ok(Request::Ping),
         "" => Err("tools/call needs a name".to_string()),
         other => Err(format!("unknown tool `{other}`")),
     }
@@ -269,19 +341,26 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_names_the_four_and_a_face_error_is_a_tool_error() {
+    fn tools_list_names_the_face_and_a_face_error_is_a_tool_error() {
         let list = handle_line(
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
             &mut |_| json!({}),
         )
         .unwrap();
-        for name in ["emote", "say", "clear", "status"] {
+        for name in ["emote", "say", "clear", "status", "ping"] {
             assert!(list.contains(name), "{list}");
         }
         let answer = handle_line(
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"emote","arguments":{"mood":"thinking"}}}"#,
             &mut |request| {
-                assert_eq!(request, &Request::Emote { mood: "thinking".into() });
+                assert_eq!(
+                    request,
+                    &Request::Emote {
+                        mood: "thinking".into(),
+                        from: None,
+                        for_secs: None
+                    }
+                );
                 protocol::failure("expressions is not running")
             },
         )
@@ -294,5 +373,28 @@ mod tests {
                 .unwrap()
                 .contains("not running")
         );
+    }
+
+    #[test]
+    fn say_keeps_the_speaker_the_timeout_and_priority() {
+        let answer = handle_line(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"say","arguments":{"text":"hold on","from":"claude","for":15,"priority":true}}}"#,
+            &mut |request| {
+                assert_eq!(
+                    request,
+                    &Request::Say {
+                        text: "hold on".into(),
+                        from: Some("claude".into()),
+                        for_secs: Some(15),
+                        priority: true
+                    }
+                );
+                json!({"ok": true, "mood": "idle", "speech": "hold on", "from": "claude"})
+            },
+        )
+        .unwrap();
+        let value: Value = serde_json::from_str(&answer).unwrap();
+        assert!(value.get("error").is_none(), "{value}");
+        assert_ne!(value["result"]["isError"], true);
     }
 }

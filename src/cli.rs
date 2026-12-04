@@ -1,18 +1,35 @@
 //! Arguments for `expressions`.
 
 use crate::mood::Mood;
+use crate::protocol;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// The face, in this terminal. `kiosk` ignores the keyboard.
+    /// `listen` is a TCP address; the token comes from `EXPRESSIONS_TOKEN`.
     Show {
         kiosk: bool,
+        listen: Option<String>,
     },
-    Emote(String),
-    /// None means read the line from stdin.
-    Say(Option<String>),
-    Clear,
-    Status,
+    Emote {
+        mood: String,
+        from: Option<String>,
+        for_secs: Option<u64>,
+    },
+    /// `text` none means read the line from stdin.
+    Say {
+        text: Option<String>,
+        from: Option<String>,
+        for_secs: Option<u64>,
+        priority: bool,
+    },
+    Clear {
+        from: Option<String>,
+    },
+    Status {
+        json: bool,
+    },
+    Ping,
     Mcp,
     Quit,
     Update,
@@ -25,18 +42,25 @@ pub const HELP: &str = "\
 expressions: a face for Grok Bot
 
 Usage:
-  expressions                 the face, in this terminal
-  expressions --kiosk         the face, ignoring the keyboard
-  expressions emote <mood>    set the mood
-  expressions say <text>      put up one line, at most 240 characters
-  expressions clear           take the line down
-  expressions status          what the face is showing
-  expressions mcp             speak MCP on stdin and stdout
-  expressions quit            ask the face to exit
-  expressions --list          the mood names
-  expressions --help          show this help
-  expressions --version       show the installed version
-  expressions --update        download and install the latest version
+  expressions                       the face, in this terminal
+  expressions --kiosk               the face, ignoring the keyboard
+  expressions --listen ADDR         also accept TCP on ADDR (needs EXPRESSIONS_TOKEN)
+  expressions emote <mood>          set the mood
+  expressions say <text>            put up one line, at most 240 characters
+  expressions clear                 take the line down
+  expressions status                what the face is showing
+  expressions status --json         the same, as one json object
+  expressions ping                  the version, if the face is up
+  expressions mcp                   speak MCP on stdin and stdout
+  expressions quit                  ask the face to exit
+  expressions --list                the mood names
+  expressions --help                show this help
+  expressions --version             show the installed version
+  expressions --update              download and install the latest version
+
+  emote and say take --from <name> and --for <seconds>.
+  say also takes --priority, which shows that line now.
+  clear takes --from <name> to take down that speaker only.
 
 Moods:
   idle, attentive, thinking, working, pleased, surprised, concerned, alert, asleep
@@ -45,17 +69,23 @@ Keys, when it is not a kiosk:
   q, esc, ctrl-c             quit
   1 to 9                     preview the moods, in the order above
 
-A line stays up until the next one or a clear. Anything past 240 characters is
-refused. The face listens on a unix socket; the commands above, and the MCP
-tools, all write to it. The socket is $XDG_RUNTIME_DIR/grok-bot-expressions/sock.
+A line stays up until the next one from you, a clear, or --for runs out.
+A line from someone else waits. The queue holds 4. Anything past 240
+characters is refused. The face listens on a unix socket; the commands
+above, and the MCP tools, all write to it. The socket is
+$XDG_RUNTIME_DIR/grok-bot-expressions/sock. --listen opens a TCP port
+beside it. Every line on that port needs the token in EXPRESSIONS_TOKEN.
 
-When GitHub has a newer commit, the running face installs it and starts that
-build in place, with the same arguments. expressions --update does this from
-a shell: it installs, then asks the face to restart. A face that is not
-running stays stopped until you start it.
+When GitHub has a newer commit, the running face installs it and starts
+that build in place, with the same arguments, as the foreground of this
+terminal. expressions --update does this from a shell: it installs, then
+asks the face to restart. A face that is not running stays stopped until
+you start it.
 
 Environment:
   EXPRESSIONS_SOCKET            socket path, instead of the default
+  EXPRESSIONS_LISTEN            TCP address, if --listen was not given
+  EXPRESSIONS_TOKEN             required when the TCP port is open
   EXPRESSIONS_NO_UPDATE_CHECK   don't check GitHub for a newer version
   EXPRESSIONS_REPO              git URL the update check asks
   EXPRESSIONS_INSTALL_URL       installer the update runs
@@ -66,34 +96,178 @@ Environment:
 /// # Errors
 /// When the arguments don't match a command.
 pub fn parse(args: &[String]) -> Result<Command, String> {
-    match args {
-        [] => Ok(Command::Show { kiosk: false }),
-        [flag] if flag == "--kiosk" => Ok(Command::Show { kiosk: true }),
-        [flag] if flag == "--help" || flag == "-h" => Ok(Command::Help),
-        [flag] if flag == "--version" || flag == "-V" => Ok(Command::Version),
-        [flag] if flag == "--update" => Ok(Command::Update),
-        [flag] if flag == "--list" || flag == "-l" => Ok(Command::Moods),
-        [cmd] if cmd == "mcp" => Ok(Command::Mcp),
-        [cmd] if cmd == "clear" => Ok(Command::Clear),
-        [cmd] if cmd == "status" => Ok(Command::Status),
-        [cmd] if cmd == "quit" => Ok(Command::Quit),
-        [cmd] if cmd == "emote" => Err(format!("emote needs a mood ({})", Mood::LIST)),
-        [cmd] if cmd == "say" => Ok(Command::Say(None)),
-        [cmd, mood] if cmd == "emote" => {
-            if mood.starts_with('-') {
-                Err(format!("unknown option `{mood}` (try expressions --help)"))
-            } else {
-                Ok(Command::Emote(mood.clone()))
-            }
-        }
-        [cmd, rest @ ..] if cmd == "say" => Ok(Command::Say(Some(rest.join(" ")))),
-        [other, ..] if other.starts_with('-') => {
+    match args.first().map(String::as_str) {
+        None => Ok(Command::Show {
+            kiosk: false,
+            listen: None,
+        }),
+        Some("--help" | "-h") if args.len() == 1 => Ok(Command::Help),
+        Some("--version" | "-V") if args.len() == 1 => Ok(Command::Version),
+        Some("--update") if args.len() == 1 => Ok(Command::Update),
+        Some("--list" | "-l") if args.len() == 1 => Ok(Command::Moods),
+        Some("mcp") if args.len() == 1 => Ok(Command::Mcp),
+        Some("ping") if args.len() == 1 => Ok(Command::Ping),
+        Some("quit") if args.len() == 1 => Ok(Command::Quit),
+        Some("--kiosk" | "--listen") => parse_show(args),
+        Some(flag) if flag.starts_with("--listen=") => parse_show(args),
+        Some("clear") => parse_clear(&args[1..]),
+        Some("status") => parse_status(&args[1..]),
+        Some("emote") => parse_emote(&args[1..]),
+        Some("say") => parse_say(&args[1..]),
+        Some(other) if other.starts_with('-') => {
             Err(format!("unknown option `{other}` (try expressions --help)"))
         }
-        [other, ..] => Err(format!(
+        Some(other) => Err(format!(
             "unknown command `{other}` (try expressions --help)"
         )),
     }
+}
+
+fn parse_show(args: &[String]) -> Result<Command, String> {
+    let mut kiosk = false;
+    let mut listen = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let (name, inline) = split_opt(arg);
+        match name {
+            "--kiosk" if inline.is_none() => kiosk = true,
+            "--listen" => listen = Some(take_value("listen needs an address", inline, &mut rest)?),
+            _ => {
+                return Err(format!("unknown option `{arg}` (try expressions --help)"));
+            }
+        }
+    }
+    Ok(Command::Show { kiosk, listen })
+}
+
+fn parse_emote(args: &[String]) -> Result<Command, String> {
+    let mut mood = None;
+    let mut from = None;
+    let mut for_secs = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let (name, inline) = split_opt(arg);
+        match name {
+            "--from" => from = Some(take_value("from needs a name", inline, &mut rest)?),
+            "--for" => {
+                for_secs = Some(parse_secs(&take_value(
+                    "for needs a whole number of seconds",
+                    inline,
+                    &mut rest,
+                )?)?);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option `{arg}` (try expressions --help)"));
+            }
+            word => {
+                if mood.is_some() {
+                    return Err("emote takes one mood (try expressions --help)".to_string());
+                }
+                mood = Some(word.to_string());
+            }
+        }
+    }
+    let Some(mood) = mood else {
+        return Err(format!("emote needs a mood ({})", Mood::LIST));
+    };
+    let from = from.map(|name| protocol::check_from(&name)).transpose()?;
+    Ok(Command::Emote {
+        mood,
+        from,
+        for_secs,
+    })
+}
+
+fn parse_say(args: &[String]) -> Result<Command, String> {
+    let mut from = None;
+    let mut for_secs = None;
+    let mut priority = false;
+    let mut words = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let (name, inline) = split_opt(arg);
+        match name {
+            "--from" => from = Some(take_value("from needs a name", inline, &mut rest)?),
+            "--for" => {
+                for_secs = Some(parse_secs(&take_value(
+                    "for needs a whole number of seconds",
+                    inline,
+                    &mut rest,
+                )?)?);
+            }
+            "--priority" if inline.is_none() => priority = true,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option `{arg}` (try expressions --help)"));
+            }
+            word => words.push(word),
+        }
+    }
+    let from = from.map(|name| protocol::check_from(&name)).transpose()?;
+    let text = if words.is_empty() {
+        None
+    } else {
+        Some(words.join(" "))
+    };
+    Ok(Command::Say {
+        text,
+        from,
+        for_secs,
+        priority,
+    })
+}
+
+fn parse_clear(args: &[String]) -> Result<Command, String> {
+    let mut from = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let (name, inline) = split_opt(arg);
+        match name {
+            "--from" => from = Some(take_value("from needs a name", inline, &mut rest)?),
+            _ => return Err(format!("unknown option `{arg}` (try expressions --help)")),
+        }
+    }
+    let from = from.map(|name| protocol::check_from(&name)).transpose()?;
+    Ok(Command::Clear { from })
+}
+
+fn parse_status(args: &[String]) -> Result<Command, String> {
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            _ => return Err(format!("unknown option `{arg}` (try expressions --help)")),
+        }
+    }
+    Ok(Command::Status { json })
+}
+
+fn split_opt(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (arg, None),
+    }
+}
+
+fn take_value(
+    missing: &str,
+    inline: Option<&str>,
+    rest: &mut std::slice::Iter<String>,
+) -> Result<String, String> {
+    let value = match inline {
+        Some(value) => value.to_string(),
+        None => rest.next().ok_or_else(|| missing.to_string())?.clone(),
+    };
+    if value.is_empty() {
+        return Err(missing.to_string());
+    }
+    Ok(value)
+}
+
+fn parse_secs(raw: &str) -> Result<u64, String> {
+    let secs = raw
+        .parse::<u64>()
+        .map_err(|_| "for needs a whole number of seconds".to_string())?;
+    protocol::check_secs(secs)
 }
 
 /// Every mood, one a line.
@@ -117,26 +291,98 @@ mod tests {
 
     #[test]
     fn the_face_the_tools_and_the_usage_errors() {
-        assert_eq!(parse(&args(&[])).unwrap(), Command::Show { kiosk: false });
+        assert_eq!(
+            parse(&args(&[])).unwrap(),
+            Command::Show {
+                kiosk: false,
+                listen: None
+            }
+        );
         assert_eq!(
             parse(&args(&["--kiosk"])).unwrap(),
-            Command::Show { kiosk: true }
+            Command::Show {
+                kiosk: true,
+                listen: None
+            }
+        );
+        assert_eq!(
+            parse(&args(&["--listen", "100.1.2.3:7878", "--kiosk"])).unwrap(),
+            Command::Show {
+                kiosk: true,
+                listen: Some("100.1.2.3:7878".into())
+            }
         );
         assert_eq!(
             parse(&args(&["emote", "alert"])).unwrap(),
-            Command::Emote("alert".into())
+            Command::Emote {
+                mood: "alert".into(),
+                from: None,
+                for_secs: None
+            }
+        );
+        assert_eq!(
+            parse(&args(&[
+                "emote", "working", "--from", "claude", "--for", "30"
+            ]))
+            .unwrap(),
+            Command::Emote {
+                mood: "working".into(),
+                from: Some("claude".into()),
+                for_secs: Some(30)
+            }
         );
         assert_eq!(
             parse(&args(&["say", "hello", "there"])).unwrap(),
-            Command::Say(Some("hello there".into()))
+            Command::Say {
+                text: Some("hello there".into()),
+                from: None,
+                for_secs: None,
+                priority: false
+            }
         );
-        assert_eq!(parse(&args(&["say"])).unwrap(), Command::Say(None));
+        assert_eq!(
+            parse(&args(&[
+                "say",
+                "--from",
+                "codex",
+                "--for",
+                "10",
+                "--priority",
+                "hold on"
+            ]))
+            .unwrap(),
+            Command::Say {
+                text: Some("hold on".into()),
+                from: Some("codex".into()),
+                for_secs: Some(10),
+                priority: true
+            }
+        );
+        assert_eq!(
+            parse(&args(&["say"])).unwrap(),
+            Command::Say {
+                text: None,
+                from: None,
+                for_secs: None,
+                priority: false
+            }
+        );
+        assert_eq!(
+            parse(&args(&["status", "--json"])).unwrap(),
+            Command::Status { json: true }
+        );
+        assert_eq!(parse(&args(&["ping"])).unwrap(), Command::Ping);
         assert_eq!(parse(&args(&["mcp"])).unwrap(), Command::Mcp);
         assert_eq!(parse(&args(&["--update"])).unwrap(), Command::Update);
         assert!(
             parse(&args(&["emote"]))
                 .unwrap_err()
                 .contains("needs a mood")
+        );
+        assert!(
+            parse(&args(&["say", "--for", "0"]))
+                .unwrap_err()
+                .contains("at least 1")
         );
         assert!(
             parse(&args(&["--nope"]))

@@ -37,6 +37,9 @@ pub fn paint(buf: &mut Buffer, area: Rect, app: &App, palette: Palette) {
         face::alert_rise(app.mood(), app.mood_age()),
     );
     paint_version(buf, area, palette);
+    if let Some(caption) = app.caption() {
+        paint_caption(buf, area, caption, palette);
+    }
 }
 
 fn speech_rows(shown: &crate::state::Shown) -> u16 {
@@ -187,6 +190,27 @@ fn paint_rim(buf: &mut Buffer, area: Rect, palette: Palette, rise: f32) {
     }
 }
 
+fn paint_caption(buf: &mut Buffer, area: Rect, caption: &str, palette: Palette) {
+    let columns = u16::try_from(unicode_width::UnicodeWidthStr::width(caption)).unwrap_or(u16::MAX);
+    let version = env!("CARGO_PKG_VERSION");
+    let version_cols =
+        u16::try_from(unicode_width::UnicodeWidthStr::width(version)).unwrap_or(u16::MAX);
+    // The version keeps its inset. The caption takes the other corner, with a gap.
+    if area.height < 3 || area.width < columns.saturating_add(version_cols).saturating_add(4) {
+        return;
+    }
+    let faint = theme::mix(palette.ink, palette.field, 0.7);
+    put_str(
+        buf,
+        area,
+        area.x + 1,
+        area.y + area.height - 2,
+        caption,
+        faint,
+        palette.field,
+    );
+}
+
 fn paint_version(buf: &mut Buffer, area: Rect, palette: Palette) {
     let text = env!("CARGO_PKG_VERSION");
     let columns = u16::try_from(unicode_width::UnicodeWidthStr::width(text)).unwrap_or(u16::MAX);
@@ -261,6 +285,7 @@ fn color_of(rgb: Rgb) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Request;
     use crate::state::App;
     use crate::theme::FALLBACK;
 
@@ -363,6 +388,46 @@ mod tests {
             "the number is fainter than the face"
         );
         assert_ne!(fg, color_of(FALLBACK.field), "the number is still visible");
+    }
+
+    #[test]
+    fn the_speaker_is_faint_and_sits_in_the_bottom_left() {
+        let mut app = App::new(false);
+        let (mood, _) = app.respond(&Request::Emote {
+            mood: "working".into(),
+            from: Some("claude".into()),
+            for_secs: None,
+        });
+        assert_eq!(mood["mood_from"], "claude");
+        let buf = frame(&app);
+        let y = buf.area.height - 2;
+        let row = row_text(&buf, y);
+        assert!(
+            row.trim_start().starts_with("claude"),
+            "the mood's source sits on the left\n{row}"
+        );
+        assert!(!row_text(&buf, buf.area.height - 1).contains("claude"));
+        let fg = buf[Position::new(1, y)].fg;
+        assert_ne!(
+            fg,
+            color_of(FALLBACK.ink),
+            "the name is fainter than the face"
+        );
+        assert_ne!(fg, color_of(FALLBACK.field), "the name is still visible");
+
+        let (said, _) = app.respond(&Request::Say {
+            text: "the build is finished".into(),
+            from: Some("codex".into()),
+            for_secs: None,
+            priority: false,
+        });
+        assert_eq!(said["from"], "codex");
+        let row = row_text(&frame(&app), y);
+        assert!(
+            row.contains("codex"),
+            "the line's source replaces the mood's\n{row}"
+        );
+        assert!(!row.contains("claude"), "{row}");
     }
 
     fn row_text(buf: &Buffer, y: u16) -> String {
