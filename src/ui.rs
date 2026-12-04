@@ -36,6 +36,7 @@ pub fn paint(buf: &mut Buffer, area: Rect, app: &App, palette: Palette) {
         palette,
         face::alert_rise(app.mood(), app.mood_age()),
     );
+    paint_version(buf, area, palette);
 }
 
 fn speech_rows(shown: &crate::state::Shown) -> u16 {
@@ -186,6 +187,19 @@ fn paint_rim(buf: &mut Buffer, area: Rect, palette: Palette, rise: f32) {
     }
 }
 
+fn paint_version(buf: &mut Buffer, area: Rect, palette: Palette) {
+    let text = env!("CARGO_PKG_VERSION");
+    let columns = u16::try_from(unicode_width::UnicodeWidthStr::width(text)).unwrap_or(u16::MAX);
+    // One cell in from the rim, so the alert edge stays a clean line.
+    if area.height < 3 || area.width < columns.saturating_add(2) {
+        return;
+    }
+    let x = area.x + area.width - columns - 1;
+    let y = area.y + area.height - 2;
+    let faint = theme::mix(palette.ink, palette.field, 0.7);
+    put_str(buf, area, x, y, text, faint, palette.field);
+}
+
 fn tint(buf: &mut Buffer, x: u16, y: u16, color: Rgb) {
     if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
         cell.set_bg(color_of(color));
@@ -324,5 +338,42 @@ mod tests {
         // Inside the screen and outside the face, so the rim is the only red.
         let mid = buf[Position::new(1, 1)].bg;
         assert_eq!(mid, Color::Rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn the_version_is_faint_and_sits_in_the_bottom_right() {
+        let buf = frame(&App::new(false));
+        let version = env!("CARGO_PKG_VERSION");
+        let y = buf.area.height - 2;
+        let row = row_text(&buf, y);
+        let shown = row.trim_end();
+        assert_eq!(
+            row.len() - shown.len(),
+            1,
+            "the right edge stays clear\n{row}"
+        );
+        assert!(shown.ends_with(version), "{row}");
+        assert!(!row_text(&buf, buf.area.height - 1).contains(version));
+
+        let col = buf.area.width - 2;
+        let fg = buf[Position::new(col, y)].fg;
+        assert_ne!(
+            fg,
+            color_of(FALLBACK.ink),
+            "the number is fainter than the face"
+        );
+        assert_ne!(fg, color_of(FALLBACK.field), "the number is still visible");
+    }
+
+    fn row_text(buf: &Buffer, y: u16) -> String {
+        (0..buf.area.width)
+            .map(|x| {
+                buf[Position::new(x, y)]
+                    .symbol()
+                    .chars()
+                    .next()
+                    .unwrap_or(' ')
+            })
+            .collect()
     }
 }
