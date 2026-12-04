@@ -1,21 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-label="The face, idle, with a line underneath: the build is finished.">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-label="The Grok bot, idle, with a line underneath: the build is finished.">
 <defs>
 <style>
-.lid{transform-box:fill-box;transform-origin:center;animation:blink 5.2s infinite}
+.eye{transform-box:fill-box;transform-origin:center;animation:blink 5.2s infinite}
 @keyframes blink{0%,86%,100%{transform:scaleY(1)}92%{transform:scaleY(0.08)}96%{transform:scaleY(1)}}
-@media (prefers-reduced-motion:reduce){.lid{animation:none}}
+@media (prefers-reduced-motion:reduce){.eye{animation:none}}
 </style>
 </defs>
 <rect width="1200" height="640" fill="#000"/>
-<ellipse cx="600" cy="250" rx="430" ry="175" fill="#2d3450"/>
-<g class="lid" fill="#000">
-<rect x="250" y="210" width="250" height="92" rx="28"/>
-<rect x="700" y="210" width="250" height="92" rx="28"/>
+<circle cx="600" cy="268" r="210" fill="#ddf7ff"/>
+<g class="eye" fill="#000">
+<rect x="524" y="186" width="54" height="124" rx="27"/>
+<rect x="622" y="186" width="54" height="124" rx="27"/>
 </g>
-<g fill="#ddf7ff">
-<rect x="330" y="232" width="78" height="52" rx="12"/>
-<rect x="792" y="232" width="78" height="52" rx="12"/>
-<rect x="548" y="360" width="104" height="14" rx="7"/>
-</g>
-<text x="408" y="548" fill="#ddf7ff" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="28">the build is finished</text>
+<text x="408" y="560" fill="#ddf7ff" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="28">the build is finished</text>
 </svg>

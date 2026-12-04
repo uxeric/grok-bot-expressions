@@ -1,4 +1,4 @@
-//! One wide head, two block eyes, a mouth one pixel tall. Moods are poses of it.
+//! The Grok bot: a round head and two vertical eyes. Moods are poses of it.
 
 use crate::mood::Mood;
 use crate::theme::{self, Palette, Rgb};
@@ -8,39 +8,35 @@ pub const CANON_W: i32 = 96;
 pub const CANON_H: i32 = 56;
 
 const HEAD_CX: f32 = 48.0;
-const HEAD_CY: f32 = 27.0;
-const HEAD_RX: f32 = 44.0;
-const HEAD_RY: f32 = 22.0;
-const LEFT_CX: f32 = 33.0;
-const RIGHT_CX: f32 = 63.0;
-const EYE_CY: f32 = 25.0;
-const MOUTH_CY: f32 = 42.0;
+const HEAD_CY: f32 = 28.0;
+const HEAD_R: f32 = 22.0;
+const LEFT_CX: f32 = 42.2;
+const RIGHT_CX: f32 = 53.8;
+const EYE_CY: f32 = 24.0;
+const MOUTH_CY: f32 = 37.0;
 
 #[derive(Clone, Copy)]
 enum EyeKind {
-    /// A black opening with a pupil.
+    /// A dark vertical pill. The whole eye is the mark.
     Open,
-    /// The upper rim of the eye, the pleased pose.
+    /// A dark arch, the pleased pose.
     Arc,
-    /// A thin ink line, asleep or mid-blink.
+    /// A short dark dash, asleep or mid-blink.
     Shut,
 }
 
 struct Pose {
     eye_rx: f32,
     eye_ry: f32,
+    shift_x: f32,
+    shift_y: f32,
+    /// Degrees. The left eye uses this, the right eye mirrors it.
+    tilt: f32,
     kind: EyeKind,
-    pupil: Option<Pupil>,
-    brows: bool,
+    /// Zero hides the mouth. It only appears while a line is up.
     mouth_ry: f32,
     /// 1 is full brightness. Asleep breathes below that.
     dim: f32,
-}
-
-struct Pupil {
-    ox: f32,
-    oy: f32,
-    r: f32,
 }
 
 /// The color of one canonical pixel. Black is the field, and the blitter leaves it unpainted.
@@ -58,8 +54,7 @@ pub fn pixel(
     let sample = sample(x as f32 + 0.5, y as f32 + 0.5, &pose);
     match sample {
         Sample::Field => palette.field,
-        Sample::Mass => theme::mix(palette.field, palette.mass, pose.dim),
-        Sample::Ink => theme::mix(palette.field, palette.ink, pose.dim),
+        Sample::Head => theme::mix(palette.field, palette.ink, pose.dim),
     }
 }
 
@@ -75,130 +70,79 @@ pub fn alert_rise(mood: Mood, mood_age: u64) -> f32 {
 
 enum Sample {
     Field,
-    Mass,
-    Ink,
+    Head,
 }
 
 fn pose(mood: Mood, age: u64, tick: u64, speaking: bool) -> Pose {
     let mut pose = match mood {
-        Mood::Idle => open(
-            14.0,
-            6.4,
-            Pupil {
-                ox: 0.0,
-                oy: 1.2,
-                r: 3.1,
-            },
-        ),
+        Mood::Idle => open(3.15, 8.0),
         Mood::Attentive => {
             let t = ease(age, 12);
-            open(
-                14.0,
-                6.6,
-                Pupil {
-                    ox: 0.0,
-                    oy: 1.2 * (1.0 - t),
-                    r: 3.1 + t * 1.7,
-                },
-            )
+            open(3.15 + t * 0.45, 8.0 + t * 1.3)
         }
         Mood::Thinking => {
-            let t = ease(age, 18);
-            open(
-                13.5,
-                6.2,
-                Pupil {
-                    ox: 0.0,
-                    oy: 1.0 - t * 3.6,
-                    r: 3.0,
-                },
-            )
-        }
-        Mood::Working => {
-            let ox = (age as f32 / 8.0).sin() * 5.5;
-            open(
-                14.0,
-                2.5,
-                Pupil {
-                    ox,
-                    oy: 0.0,
-                    r: 1.7,
-                },
-            )
-        }
-        Mood::Pleased => Pose {
-            eye_rx: 13.0,
-            eye_ry: 6.5,
-            kind: EyeKind::Arc,
-            pupil: None,
-            brows: false,
-            mouth_ry: 1.6,
-            dim: 1.0,
-        },
-        Mood::Surprised => open(
-            10.5,
-            10.5,
-            Pupil {
-                ox: 0.0,
-                oy: 0.0,
-                r: 2.6,
-            },
-        ),
-        Mood::Concerned => {
-            let mut pose = open(
-                13.0,
-                5.6,
-                Pupil {
-                    ox: 0.0,
-                    oy: 1.4,
-                    r: 2.8,
-                },
-            );
-            pose.brows = true;
+            let mut pose = open(3.05, 7.6);
+            pose.shift_y = -ease(age, 18) * 3.4;
             pose
         }
-        Mood::Alert => open(
-            14.5,
-            7.4,
-            Pupil {
-                ox: 0.0,
-                oy: 0.0,
-                r: 3.4,
-            },
-        ),
+        Mood::Working => {
+            let mut pose = open(1.7, 7.2);
+            pose.shift_x = (age as f32 / 8.0).sin() * 3.0;
+            pose
+        }
+        Mood::Pleased => Pose {
+            eye_rx: 4.4,
+            eye_ry: 3.4,
+            shift_x: 0.0,
+            shift_y: 0.6,
+            tilt: 0.0,
+            kind: EyeKind::Arc,
+            mouth_ry: 0.0,
+            dim: 1.0,
+        },
+        Mood::Surprised => open(5.0, 5.6),
+        Mood::Concerned => {
+            let mut pose = open(3.2, 7.4);
+            pose.tilt = 8.0;
+            pose.shift_y = 1.4;
+            pose
+        }
+        Mood::Alert => open(4.3, 8.8),
         Mood::Asleep => {
             let breath = (age as f32 / 28.0).sin();
             Pose {
-                eye_rx: 13.0,
-                eye_ry: 1.15,
+                eye_rx: 4.6,
+                eye_ry: 1.05,
+                shift_x: 0.0,
+                shift_y: 0.4,
+                tilt: 0.0,
                 kind: EyeKind::Shut,
-                pupil: None,
-                brows: false,
-                mouth_ry: 0.7,
-                dim: 0.38 + (breath * 0.5 + 0.5) * 0.18,
+                mouth_ry: 0.0,
+                dim: 0.78 + (breath * 0.5 + 0.5) * 0.14,
             }
         }
     };
     if mood == Mood::Idle && blinking(age) {
         pose.kind = EyeKind::Shut;
-        pose.eye_ry = 1.15;
-        pose.pupil = None;
+        pose.eye_rx = 4.4;
+        pose.eye_ry = 1.05;
     }
     if speaking {
         let wave = (tick as f32 / 20.0) * std::f32::consts::TAU;
-        pose.mouth_ry = 0.8 + wave.sin().max(0.0) * 2.8;
+        pose.mouth_ry = 0.85 + wave.sin().max(0.0) * 1.7;
     }
     pose
 }
 
-fn open(eye_rx: f32, eye_ry: f32, pupil: Pupil) -> Pose {
+fn open(eye_rx: f32, eye_ry: f32) -> Pose {
     Pose {
         eye_rx,
         eye_ry,
+        shift_x: 0.0,
+        shift_y: 0.0,
+        tilt: 0.0,
         kind: EyeKind::Open,
-        pupil: Some(pupil),
-        brows: false,
-        mouth_ry: 0.85,
+        mouth_ry: 0.0,
         dim: 1.0,
     }
 }
@@ -214,86 +158,85 @@ fn blinking(age: u64) -> bool {
 }
 
 fn sample(x: f32, y: f32, pose: &Pose) -> Sample {
-    if let Some(eye) = eye_sample(x, y, LEFT_CX, pose).or_else(|| eye_sample(x, y, RIGHT_CX, pose))
+    if eye_sample(x, y, LEFT_CX, pose, -1.0).is_some()
+        || eye_sample(x, y, RIGHT_CX, pose, 1.0).is_some()
     {
-        return eye;
+        return Sample::Field;
     }
-    if pose.brows
-        && (on_brow(x, y, 22.0, 16.0, 40.0, 13.0) || on_brow(x, y, 56.0, 13.0, 74.0, 16.0))
-    {
-        return Sample::Ink;
+    if pose.mouth_ry > 0.3 && in_ellipse(x, y, HEAD_CX, MOUTH_CY, 4.2, pose.mouth_ry) {
+        return Sample::Field;
     }
-    if in_ellipse(x, y, HEAD_CX, MOUTH_CY, 7.0, pose.mouth_ry) {
-        return Sample::Ink;
-    }
-    if in_superellipse(x, y, HEAD_CX, HEAD_CY, HEAD_RX, HEAD_RY, 2.6) {
-        return Sample::Mass;
+    if in_circle(x, y, HEAD_CX, HEAD_CY, HEAD_R) {
+        return Sample::Head;
     }
     Sample::Field
 }
 
-fn eye_sample(x: f32, y: f32, cx: f32, pose: &Pose) -> Option<Sample> {
-    match pose.kind {
-        EyeKind::Shut => {
-            in_ellipse(x, y, cx, EYE_CY, pose.eye_rx, pose.eye_ry).then_some(Sample::Ink)
-        }
-        EyeKind::Arc => {
-            // The top few pixels of the eye: a shallow lid, thick in the middle.
-            let crown = EYE_CY - pose.eye_ry;
-            let lid = in_ellipse(x, y, cx, EYE_CY, pose.eye_rx, pose.eye_ry) && y <= crown + 3.4;
-            lid.then_some(Sample::Ink)
-        }
-        EyeKind::Open => {
-            if !in_ellipse(x, y, cx, EYE_CY, pose.eye_rx, pose.eye_ry) {
-                return None;
-            }
-            if let Some(pupil) = &pose.pupil
-                && in_ellipse(
-                    x,
-                    y,
-                    cx + pupil.ox,
-                    EYE_CY + pupil.oy,
-                    pupil.r,
-                    pupil.r * 1.15,
-                )
-            {
-                return Some(Sample::Ink);
-            }
-            Some(Sample::Field)
-        }
-    }
+fn eye_sample(x: f32, y: f32, cx: f32, pose: &Pose, tilt_sign: f32) -> Option<Sample> {
+    let cx = cx + pose.shift_x;
+    let cy = EYE_CY + pose.shift_y;
+    let (x, y) = rotate(x, y, cx, cy, tilt_sign * pose.tilt);
+    let hit = match pose.kind {
+        EyeKind::Open => in_ellipse(x, y, cx, cy, pose.eye_rx, pose.eye_ry),
+        EyeKind::Shut => in_ellipse(x, y, cx, cy, pose.eye_rx, 1.05),
+        EyeKind::Arc => happy_arc(x, y, cx, cy, pose.eye_rx, pose.eye_ry),
+    };
+    hit.then_some(Sample::Field)
 }
 
-fn on_brow(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
-    dist_to_segment(x, y, x0, y0, x1, y1) <= 1.7
+/// An arch that peaks in the middle, like a closed smile.
+fn happy_arc(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> bool {
+    let dx = (x - cx) / rx.max(0.4);
+    if dx.abs() > 1.0 {
+        return false;
+    }
+    let arch = cy - ry * (1.0 - dx * dx);
+    (y - arch).abs() <= 1.2
+}
+
+fn rotate(x: f32, y: f32, cx: f32, cy: f32, degrees: f32) -> (f32, f32) {
+    if degrees == 0.0 {
+        return (x, y);
+    }
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let dx = x - cx;
+    let dy = y - cy;
+    (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
+}
+
+fn in_circle(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> bool {
+    let dx = x - cx;
+    let dy = y - cy;
+    dx * dx + dy * dy <= r * r
 }
 
 fn in_ellipse(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> bool {
-    ellipse_parts(x, y, cx, cy, rx, ry).2 <= 1.0
-}
-
-fn ellipse_parts(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> (f32, f32, f32) {
     let nx = (x - cx) / rx.max(0.4);
     let ny = (y - cy) / ry.max(0.4);
-    (nx, ny, nx * nx + ny * ny)
+    nx * nx + ny * ny <= 1.0
 }
 
-fn in_superellipse(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32, n: f32) -> bool {
-    let ax = ((x - cx) / rx).abs();
-    let ay = ((y - cy) / ry).abs();
-    ax.powf(n) + ay.powf(n) <= 1.0
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::FALLBACK;
 
-fn dist_to_segment(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
-    let dx = x1 - x0;
-    let dy = y1 - y0;
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 < 0.001 {
-        0.0
-    } else {
-        (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0)
-    };
-    let ex = px - (x0 + t * dx);
-    let ey = py - (y0 + t * dy);
-    ex.hypot(ey)
+    #[test]
+    fn the_idle_face_is_a_light_round_head_with_dark_vertical_eyes() {
+        let head = pixel(48, 40, Mood::Idle, 0, 0, false, FALLBACK);
+        assert_eq!(head, FALLBACK.ink, "the head is the foreground");
+        let eye = pixel(42, 23, Mood::Idle, 0, 0, false, FALLBACK);
+        assert_eq!(eye, FALLBACK.field, "the eye is black");
+        let beside = pixel(36, 23, Mood::Idle, 0, 0, false, FALLBACK);
+        assert_eq!(beside, FALLBACK.ink, "the eye is a narrow pill");
+        let along = pixel(42, 18, Mood::Idle, 0, 0, false, FALLBACK);
+        assert_eq!(along, FALLBACK.field, "the eye is taller than it is wide");
+        let mouth = pixel(48, 36, Mood::Idle, 0, 0, false, FALLBACK);
+        assert_eq!(mouth, FALLBACK.ink, "a resting face has no mouth");
+        let talking = pixel(48, 36, Mood::Idle, 0, 0, true, FALLBACK);
+        assert_eq!(
+            talking, FALLBACK.field,
+            "the mouth shows while a line is up"
+        );
+    }
 }

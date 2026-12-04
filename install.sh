@@ -46,14 +46,15 @@ die() { printf '%s✗ %s%s\n' "$ICE" "$*" "$RESET" >&2; exit 1; }
 
 banner() {
     printf '\n'
-    printf '      %s▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄%s\n' "$MASS" "$RESET"
-    printf '    %s▄%s██              ██%s▄%s\n' "$MASS" "$ICE" "$MASS" "$RESET"
-    printf '   %s██%s██  ▄▄▄▄  ▄▄▄▄  ██%s██%s\n' "$MASS" "$ICE" "$MASS" "$RESET"
-    printf '   %s██%s██  ████  ████  ██%s██%s\n' "$MASS" "$ICE" "$MASS" "$RESET"
-    printf '   %s██%s██  ▀▀▀▀  ▀▀▀▀  ██%s██%s\n' "$MASS" "$ICE" "$MASS" "$RESET"
-    printf '    %s▀%s██              ██%s▀%s\n' "$MASS" "$ICE" "$MASS" "$RESET"
-    printf '      %s▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀%s\n' "$MASS" "$RESET"
-    printf '            %s▄▄%s\n\n' "$ICE" "$RESET"
+    printf '       %s▄▄▄▄▄▄▄▄%s\n' "$ICE" "$RESET"
+    printf '    %s▄████████████▄%s\n' "$ICE" "$RESET"
+    printf '   %s██            ██%s\n' "$ICE" "$RESET"
+    printf '   %s██ %s██      ██%s ██%s\n' "$ICE" "$MASS" "$ICE" "$RESET"
+    printf '   %s██ %s██      ██%s ██%s\n' "$ICE" "$MASS" "$ICE" "$RESET"
+    printf '   %s██ %s██      ██%s ██%s\n' "$ICE" "$MASS" "$ICE" "$RESET"
+    printf '   %s██            ██%s\n' "$ICE" "$RESET"
+    printf '    %s▀████████████▀%s\n' "$ICE" "$RESET"
+    printf '       %s▀▀▀▀▀▀▀▀%s\n\n' "$ICE" "$RESET"
     printf '  %sexpressions · installer%s\n\n' "$DIM" "$RESET"
 }
 

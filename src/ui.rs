@@ -299,11 +299,7 @@ mod tests {
         assert!(held.contains("beta is the word"), "{held}");
         assert!(
             has_color(&frame(&app), FALLBACK.ink),
-            "the eyes are the theme ink"
-        );
-        assert!(
-            has_color(&frame(&app), FALLBACK.mass),
-            "the head is the muted mass"
+            "the head is the theme foreground"
         );
 
         app.say("gamma takes over").unwrap();

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/readme/hero.svg" width="100%" alt="The face, a wide head with two block eyes and a small mouth, and under it the line: the build is finished.">
+<img src="assets/readme/hero.svg" width="100%" alt="The Grok bot, a round head with two vertical eyes, and under it the line: the build is finished.">
 
 # expressions - A Face for Grok Bot
 
@@ -22,7 +22,7 @@ The project is `grok-bot-expressions`. The command is `expressions`.
 </div>
 
 ```diff
-+ [ ok ] one face, wide block eyes, a mouth one cell tall
++ [ ok ] one round head, two vertical eyes
 + [ ok ] nine moods, one motion each
 + [ ok ] a line of at most 240 characters, held until the next one or a clear
 + [ ok ] the bot drives it through a socket, or through MCP
@@ -30,7 +30,7 @@ The project is `grok-bot-expressions`. The command is `expressions`.
 + [ ok ] asleep, it draws more slowly
 ```
 
-`expressions` keeps a face on the screen. The eyes are the whole product. A line appears underneath when there is something to say, and it stays there. The ink comes from the Omarchy foreground. The field is black.
+`expressions` keeps a face on the screen. The eyes are the whole product. A line appears underneath when there is something to say, and it stays there. The head is the Omarchy foreground. The eyes are black. The field is black.
 
 <img src="assets/readme/divider.svg" width="100%" alt="">
 
@@ -74,12 +74,12 @@ With nothing to say, the face sits a little above center. The line is a column a
 | Mood | What it does |
 |---|---|
 | `idle` | Eyes open. A slow blink |
-| `attentive` | The pupils come forward |
+| `attentive` | The eyes open a little |
 | `thinking` | The eyes drift up |
 | `working` | The eyes narrow and track |
 | `pleased` | The eyes become arcs |
 | `surprised` | The eyes open round |
-| `concerned` | The brows come in |
+| `concerned` | The eyes tilt in |
 | `alert` | The eyes open wide. The field rises once to a red rim and holds |
 | `asleep` | The eyes shut. The face dims and breathes, and draws more slowly |
 
