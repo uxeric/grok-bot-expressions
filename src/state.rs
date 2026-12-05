@@ -21,6 +21,8 @@ const KEEP_MS: u64 = 15 * 60 * 1000;
 const FADE_MS: u64 = 1_000;
 /// A new line eases in over this long, so it does not pop onto the face.
 const ARRIVE_MS: u64 = 200;
+/// The kiosk turns the panels off after this long with no new line.
+const QUIET_MS: u64 = 60 * 60 * 1000;
 
 /// What the screen is holding.
 #[derive(Debug)]
@@ -34,6 +36,8 @@ pub struct App {
     /// Newest first.
     messages: VecDeque<Message>,
     last_command: Option<Instant>,
+    /// Milliseconds since the last accepted line, or since the face came up.
+    quiet_ms: u64,
     started: Instant,
     /// Remote commit noticed at launch, plus the install record at that moment.
     seen: Option<Seen>,
@@ -84,6 +88,7 @@ impl App {
             tick: 0,
             messages: VecDeque::new(),
             last_command: None,
+            quiet_ms: 0,
             started: Instant::now(),
             seen: None,
             rev_path: crate::ipc::data_dir().join("installed-rev"),
@@ -128,6 +133,12 @@ impl App {
         self.mood == Mood::Asleep && self.messages.is_empty()
     }
 
+    /// An hour has passed since the last line. The kiosk turns the panels off.
+    #[must_use]
+    pub fn quiet_hour(&self) -> bool {
+        self.quiet_ms >= QUIET_MS
+    }
+
     /// The mouth moves for the newest line, and only while its few seconds last.
     #[must_use]
     pub fn speaking(&self) -> bool {
@@ -168,6 +179,7 @@ impl App {
         let message = prepare_message(text, from, for_secs)?;
         self.messages.push_front(message);
         self.messages.truncate(MEMORY);
+        self.quiet_ms = 0;
         self.touch();
         Ok(())
     }
@@ -207,6 +219,7 @@ impl App {
         if ms == 0 {
             return;
         }
+        self.quiet_ms = self.quiet_ms.saturating_add(ms);
         self.decay_mood(ms);
         self.decay_messages(ms);
     }
@@ -741,5 +754,45 @@ mod tests {
         let (value, after) = app.respond(&Request::Restart);
         assert_eq!(after, After::Restart);
         assert_eq!(value["ok"], true);
+    }
+
+    #[test]
+    fn the_panels_wait_an_hour_after_the_last_line() {
+        // One step is 16 ms. 225000 steps is one hour.
+        const HOUR: u64 = 60 * 60 * 1000 / 16;
+        let mut app = App::new(true);
+        assert!(!app.quiet_hour());
+        app.advance(HOUR - 1);
+        assert!(!app.quiet_hour());
+        app.advance(1);
+        assert!(app.quiet_hour(), "an hour with no line");
+
+        app.say("back").unwrap();
+        assert!(!app.quiet_hour());
+        app.advance(HOUR / 2);
+        app.clear_line();
+        let _ = app.respond(&Request::Emote {
+            mood: "asleep".into(),
+            from: None,
+            for_secs: None,
+        });
+        let _ = app.respond(&Request::Status);
+        let _ = app.respond(&Request::Ping);
+        let (refused, _) = app.respond(&Request::Say {
+            text: "z".repeat(241),
+            from: None,
+            for_secs: None,
+            priority: false,
+        });
+        assert!(refused["error"].as_str().unwrap().contains("241"));
+        app.advance(HOUR / 2);
+        assert!(
+            app.quiet_hour(),
+            "a mood, a clear, a status, and a refused line leave the hour running"
+        );
+
+        app.say("again").unwrap();
+        app.advance(HOUR);
+        assert!(app.quiet_hour(), "the hour starts over at the new line");
     }
 }

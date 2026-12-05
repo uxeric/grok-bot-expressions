@@ -13,7 +13,7 @@
 #   EXPRESSIONS_REF         branch or tag to build (default: the repo's default branch)
 #   EXPRESSIONS_PREFIX      install prefix         (default: ~/.local)
 #   EXPRESSIONS_SOURCE_DIR  build this directory instead of cloning
-#   EXPRESSIONS_YES=1       answer yes to prompts (Rust, cage, taking tty2)
+#   EXPRESSIONS_YES=1       answer yes to prompts (Rust, cage, wlr-randr, taking tty2)
 
 set -euo pipefail
 
@@ -205,6 +205,25 @@ WantedBy=multi-user.target
 EOF
 }
 
+ensure_wlr_randr() {
+    if command -v wlr-randr > /dev/null; then
+        ok "wlr-randr"
+        return
+    fi
+    if ! command -v pacman > /dev/null; then
+        warn "wlr-randr is not installed, so the kiosk stays lit after an hour."
+        return
+    fi
+    confirm "Install wlr-randr so an hour with no line can turn the panels off?" \
+        || {
+            warn "left the panels lit. Install wlr-randr and an hour with no line can turn them off."
+            return
+        }
+    sudo pacman -S --needed --noconfirm wlr-randr \
+        && ok "wlr-randr" \
+        || warn "could not install wlr-randr. The kiosk stays lit."
+}
+
 install_kiosk() {
     [[ "$OWNER_UID" != 0 ]] || die "the kiosk runs as your user, not root. Run this script without sudo."
     local foot_bin cage_bin
@@ -224,6 +243,7 @@ install_kiosk() {
     fi
     confirm "Take tty2 for the face? This disables the login prompt there. Ctrl+Alt+F1 comes back to the desktop." \
         || die "left tty2 alone. expressions itself is installed."
+    ensure_wlr_randr
     if command -v loginctl > /dev/null; then
         if sudo loginctl enable-linger "$OWNER"; then
             ok "lingering is on for $OWNER, so the face can start at boot"

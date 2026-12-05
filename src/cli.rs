@@ -77,6 +77,10 @@ above, and the MCP tools, all write to it. The socket is
 $XDG_RUNTIME_DIR/grok-bot-expressions/sock. --listen opens a TCP port
 beside it. Every line on that port needs the token in EXPRESSIONS_TOKEN.
 
+On a kiosk tty, an hour with no new line turns the panels off. The next
+line turns them back on. emote, clear, status, and ping leave them dark.
+A face in an ordinary terminal leaves the panels alone.
+
 When GitHub has a newer commit, the running face installs it and starts
 that build in place, with the same arguments, as the foreground of this
 terminal. expressions --update does this from a shell: it installs, then

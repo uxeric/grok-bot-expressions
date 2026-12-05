@@ -20,6 +20,7 @@ use grok_bot_expressions::ipc::{self, SocketGuard};
 use grok_bot_expressions::keys::{self, Action};
 use grok_bot_expressions::mcp;
 use grok_bot_expressions::protocol::{self, After, Request};
+use grok_bot_expressions::screen::Screen;
 use grok_bot_expressions::state::App;
 use grok_bot_expressions::theme::Watch;
 use grok_bot_expressions::ui;
@@ -365,6 +366,7 @@ fn event_loop(
     // One attempt per process. A failed install comes back here with auto false,
     // so a broken build does not retry on every frame.
     let mut check = if auto { update::spawn_check() } else { None };
+    let mut screen = Screen::watch(app.is_kiosk());
     let mut last = Instant::now();
     let mut next_theme = Instant::now();
     loop {
@@ -403,8 +405,9 @@ fn event_loop(
                 Err(TryRecvError::Empty) => {}
             }
         }
+        screen.follow(app.quiet_hour());
         terminal.draw(|frame| ui::render(frame, app, watch.palette()))?;
-        let wait = if app.resting() {
+        let wait = if screen.is_dark() || app.resting() {
             Duration::from_millis(200)
         } else {
             Duration::from_millis(16)

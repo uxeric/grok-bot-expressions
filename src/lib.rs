@@ -7,6 +7,7 @@ pub mod keys;
 pub mod mcp;
 pub mod mood;
 pub mod protocol;
+pub mod screen;
 pub mod speech;
 pub mod state;
 pub mod theme;

@@ -28,6 +28,7 @@ The project is `grok-bot-expressions`. The command is `expressions`.
 + [ ok ] the bot drives it through a socket, or through MCP
 + [ ok ] lives on tty2, in true color, with the desktop still on tty1
 + [ ok ] asleep, it draws more slowly
++ [ ok ] the kiosk goes dark an hour after the last line
 ```
 
 `expressions` keeps a face on the screen. The eyes are the whole product. A line appears under the face when there is something to say, and it stays for 15 minutes. The head is the Omarchy foreground. The eyes are black. The field is black.
@@ -46,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/uxeric/grok-bot-expressions/HEAD/in
 
 - It builds `expressions` from source into `~/.local/bin/expressions`, no root needed, and offers to install Rust if you don't have it.
 - From a checkout, `./install.sh` builds that checkout instead of downloading.
-- Take tty2 for the face with the same line and `--kiosk`. It installs [cage](https://github.com/cage-kiosk/cage) if you don't have it, enables lingering so the face can start at boot, and disables the login prompt on tty2. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F2</kbd> is the face. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F1</kbd> is the desktop.
+- Take tty2 for the face with the same line and `--kiosk`. It installs [cage](https://github.com/cage-kiosk/cage) if you don't have it, enables lingering so the face can start at boot, and disables the login prompt on tty2. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F2</kbd> is the face. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F1</kbd> is the desktop. An hour after the last line, that face turns the panels off. The next line turns them back on. The installer offers [wlr-randr](https://sr.ht/~emersion/wlr-randr/) for that. A face in an ordinary terminal leaves the panels alone.
 - When GitHub has a newer commit, the running face installs it and starts that build in place, as the foreground of the terminal it was launched on. A face started in a shell comes back in that shell. The tty2 service is what keeps it on tty2 across a reboot. `expressions --update` does the same from a shell. If the install does not finish, `status` still names the commit, and it drops that note once `installed-rev` has moved on. Running the curl line again installs it too. It rebuilds only when there's something new; `--force` rebuilds anyway.
 - `./install.sh --uninstall` removes it, puts the login prompt back on tty2, and `./install.sh --help` lists the settings.
 
@@ -75,6 +76,8 @@ expressions --update                 # install the latest build and restart the 
 `emote` and `say` take `--from <name>` and `--for <seconds>`. The name is a small label in the corner. A line stays for 15 minutes, centered under the face, with how long ago it was sent at its right. Up to 5 lines from that window are shown. The newest sits nearest the face. At 15 minutes that line fades, and the ones below it move up. The mouth stops after 6 seconds. `--for 3` stops the mouth sooner, and `--for` past 6 is refused. On `emote`, `--for 30` returns the mood to idle after 30 seconds.
 
 Each `say` is kept. The face remembers the last 10, and a line that was not on screen takes a place when one leaves. `clear` takes them down. `clear --from <name>` takes down that speaker and leaves the rest. Anything past 240 characters is refused, so the bot rewrites it.
+
+On the kiosk, an hour with no new line turns the panels off. The next `say` turns them back on. `emote`, `clear`, `status`, and `ping` leave them dark.
 
 `emote`, `say`, `clear`, `status`, `ping`, and `quit` talk to a face that is already running. On this machine that is the unix socket. `--listen` opens a TCP port beside it, for a bot that cannot reach the socket. Every line on that port carries `"token"`. Set `EXPRESSIONS_TOKEN` to a long random string, and bind a Tailscale address. The unix socket is mode `0600`, which is its check.
 
@@ -180,7 +183,11 @@ These work when you run `expressions` in a terminal. The kiosk ignores the keybo
 
 > [!TIP]
 > **Does it eat CPU?**<br>
-> Awake, it draws about every 16 ms. `asleep`, with nothing on the line, it waits 200 ms between frames.
+> Awake, it draws about every 16 ms. `asleep`, with nothing on the line, it waits 200 ms between frames. Dark panels wait that long too.
+
+> [!TIP]
+> **The kiosk went dark.**<br>
+> An hour passed with no new line. The next `say` turns the panels back on.
 
 <details>
 <summary><b>Development</b></summary>
@@ -206,6 +213,7 @@ cargo test
 | `src/speech.rs` | The 240 character limit and the wrap |
 | `src/theme.rs` | Foreground and muted from the Omarchy theme. Alert red is fixed |
 | `src/ipc.rs` | The unix socket, and the TCP port |
+| `src/screen.rs` | The kiosk panels, off an hour after the last line |
 | `src/mcp.rs` | MCP on stdin and stdout |
 | `src/protocol.rs` | The JSON line, and the sentence the bot hears |
 | `src/keys.rs` | Keys to actions |
