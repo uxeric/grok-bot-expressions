@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/readme/hero.svg" width="100%" alt="The Grok bot, a round head with two vertical eyes, and under it the line: the build is finished.">
+<img src="assets/readme/face.gif" width="100%" alt="The face as the terminal draws it: a round lit head with two black pill eyes. It thinks, then reads, then smiles and says: the build is finished.">
 
 # expressions - A Face for Grok Bot
 
@@ -34,10 +34,6 @@ The project is `grok-bot-expressions`. The command is `expressions`.
 
 `expressions` keeps a face on the screen. The eyes are the whole product. A line appears under the face when there is something to say, and it stays for 15 minutes. The head is the Omarchy foreground, lit from the upper left and shaded toward the theme's muted color. The eyes are black, with a catchlight. The field is black.
 
-<p align="center">
-<img src="assets/readme/face.png" width="640" alt="The face as the terminal draws it: a round head, two vertical eyes, and under it the line: the build is finished.">
-</p>
-
 <img src="assets/readme/divider.svg" width="100%" alt="">
 
 ## Install
@@ -48,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/uxeric/grok-bot-expressions/HEAD/in
 
 - It builds `expressions` from source into `~/.local/bin/expressions`, no root needed, and offers to install Rust if you don't have it.
 - From a checkout, `./install.sh` builds that checkout instead of downloading.
-- Take tty2 for the face with the same line and `--kiosk`. It installs [cage](https://github.com/cage-kiosk/cage) if you don't have it, enables lingering so the face can start at boot, and disables the login prompt on tty2. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F2</kbd> is the face. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F1</kbd> is the desktop. An hour after the last line, that face turns the panels off. The next line turns them back on. The installer offers [wlr-randr](https://sr.ht/~emersion/wlr-randr/) for that. A face in an ordinary terminal leaves the panels alone.
+- Take tty2 for the face with the same line and `--kiosk`. This is the way to give the face a screen of its own. It installs [cage](https://github.com/cage-kiosk/cage) and [foot](https://codeberg.org/dnkl/foot) if you don't have them, so the face gets true color instead of the bare console's 16. It also enables lingering so the face can start at boot, and disables the login prompt on tty2. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F2</kbd> is the face. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F1</kbd> is the desktop. An hour after the last line, that face turns the panels off. The next line turns them back on. The installer offers [wlr-randr](https://sr.ht/~emersion/wlr-randr/) for that. A face in an ordinary terminal leaves the panels alone.
 - When GitHub has a newer commit, the running face installs it and starts that build in place, as the foreground of the terminal it was launched on. A face started in a shell comes back in that shell. The tty2 service is what keeps it on tty2 across a reboot. `expressions --update` does the same from a shell. If the install does not finish, `status` still names the commit, and it drops that note once `installed-rev` has moved on. Running the curl line again installs it too. It rebuilds only when there's something new; `--force` rebuilds anyway.
 - `./install.sh --uninstall` removes it, puts the login prompt back on tty2, and `./install.sh --help` lists the settings.
 
@@ -187,6 +183,14 @@ These work when you run `expressions` in a terminal. The kiosk ignores the keybo
 > [!TIP]
 > **Does it eat CPU?**<br>
 > Awake, it draws about every 16 ms, and a frame takes about a millisecond at 1080p. The head holds still while awake, so only the eyes and the mouth repaint. `asleep`, once it is not talking, waits 200 ms between frames. Dark panels wait that long too.
+
+> [!TIP]
+> **It looks flat and white on a bare tty.**<br>
+> Install cage and foot and run it in them: the install line with `--kiosk` does both, and `cage -s -- foot -F expressions` tries it once. Without them, the Linux console has 16 colors, so a face started from a console login (`TERM=linux`) drops the shading and glow on its own and draws in plain white, black, and red. There is no flag to pass.
+
+> [!TIP]
+> **The head looks like an egg.**<br>
+> The face measures the terminal's cells from the window size in pixels, once a second, so a narrow or tall font still gets a round head. A terminal that gives no pixel size is taken to have cells twice as tall as they are wide.
 
 > [!TIP]
 > **The kiosk went dark.**<br>

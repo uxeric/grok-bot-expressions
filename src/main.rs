@@ -369,6 +369,7 @@ fn event_loop(
     let mut screen = Screen::watch(app.is_kiosk());
     let mut last = Instant::now();
     let mut next_theme = Instant::now();
+    let mut display = ui::Display::detect();
     loop {
         match ipc::drain(listener, tcp, app) {
             After::Quit => return Ok(Stop::Quit),
@@ -393,6 +394,8 @@ fn event_loop(
         }
         if now >= next_theme {
             watch.poll();
+            // A new font size or window size changes the cells' shape.
+            display = ui::Display::detect();
             next_theme = now + Duration::from_secs(1);
         }
         if let Some(receiver) = &check {
@@ -406,7 +409,7 @@ fn event_loop(
             }
         }
         screen.follow(app.quiet_hour());
-        terminal.draw(|frame| ui::render(frame, app, watch.palette()))?;
+        terminal.draw(|frame| ui::render(frame, app, watch.palette(), display))?;
         let wait = if screen.is_dark() || app.resting() {
             Duration::from_millis(200)
         } else {

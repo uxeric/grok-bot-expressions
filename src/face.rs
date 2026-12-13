@@ -403,8 +403,10 @@ pub struct Scene {
     /// Head center, in half-block pixels.
     cx: f32,
     cy: f32,
-    /// Head radius, in half-block pixels.
+    /// Head radius, in columns.
     radius: f32,
+    /// How much taller a half-block pixel is than it is wide. 1 when a cell is twice as tall as wide.
+    tall: f32,
     cos: f32,
     sin: f32,
 }
@@ -423,9 +425,26 @@ impl Scene {
             cx,
             cy,
             radius: radius.max(1.0),
+            tall: 1.0,
             cos,
             sin,
         }
+    }
+
+    /// For cells that are not twice as tall as they are wide, so the head stays round.
+    /// `tall` is a half-block pixel's height over its width.
+    #[must_use]
+    pub fn cells(mut self, tall: f32) -> Self {
+        self.tall = tall.clamp(0.5, 2.0);
+        self
+    }
+
+    /// For a screen with a few flat colors: no catchlights, and no red on the head's rim.
+    #[must_use]
+    pub fn plain(mut self) -> Self {
+        self.pose.shine = 0.0;
+        self.rise = 0.0;
+        self
     }
 
     /// The square of pixels this frame may paint, glow included: x0, y0, x1, y1.
@@ -433,12 +452,13 @@ impl Scene {
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
         let reach = self.radius * 1.45;
         let cx = self.cx + self.pose.head_x * self.radius;
-        let cy = self.cy + self.pose.head_y * self.radius;
+        let cy = self.cy + self.pose.head_y * self.radius / self.tall;
+        let rows = reach / self.tall;
         (
             (cx - reach).floor() as i32,
-            (cy - reach).floor() as i32,
+            (cy - rows).floor() as i32,
             (cx + reach).ceil() as i32,
-            (cy + reach).ceil() as i32,
+            (cy + rows).ceil() as i32,
         )
     }
 
@@ -452,7 +472,7 @@ impl Scene {
         let sy = scale * (1.0 + pose.squash);
         // Into head space: move, turn, then undo the squash.
         let px = (x as f32 + 0.5 - self.cx) / self.radius - pose.head_x;
-        let py = (y as f32 + 0.5 - self.cy) / self.radius - pose.head_y;
+        let py = (y as f32 + 0.5 - self.cy) * self.tall / self.radius - pose.head_y;
         // The light stays put when the head tilts.
         let (lit_x, lit_y) = (px / sx, py / sy);
         let (px, py) = (
@@ -461,7 +481,7 @@ impl Scene {
         );
         let (px, py) = (px / sx, py / sy);
         // One pixel, in head radii.
-        let pixel = 1.0 / (self.radius * sx.min(sy));
+        let pixel = 0.5 * (1.0 + self.tall) / (self.radius * sx.min(sy));
         let cover = |d: f32| (0.5 - d / pixel).clamp(0.0, 1.0);
 
         let head = length(px, py) - 1.0;

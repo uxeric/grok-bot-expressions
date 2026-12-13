@@ -13,7 +13,7 @@
 #   EXPRESSIONS_REF         branch or tag to build (default: the repo's default branch)
 #   EXPRESSIONS_PREFIX      install prefix         (default: ~/.local)
 #   EXPRESSIONS_SOURCE_DIR  build this directory instead of cloning
-#   EXPRESSIONS_YES=1       answer yes to prompts (Rust, cage, wlr-randr, taking tty2)
+#   EXPRESSIONS_YES=1       answer yes to prompts (Rust, cage, foot, wlr-randr, taking tty2)
 
 set -euo pipefail
 
@@ -226,21 +226,20 @@ ensure_wlr_randr() {
 
 install_kiosk() {
     [[ "$OWNER_UID" != 0 ]] || die "the kiosk runs as your user, not root. Run this script without sudo."
-    local foot_bin cage_bin
-    foot_bin="$(command -v foot || true)"
-    [[ -n "$foot_bin" ]] || die "foot is not installed. Install foot and run this again with --kiosk. expressions itself is installed."
-    cage_bin="$(command -v cage || true)"
-    if [[ -z "$cage_bin" ]]; then
-        command -v pacman > /dev/null || die "cage is not installed. Install it and run this again with --kiosk. expressions itself is installed."
-        confirm "Install cage (sudo pacman -S --needed cage)?" \
-            || die "Install cage and run this again with --kiosk. expressions itself is installed."
-        sudo pacman -S --needed --noconfirm cage || die "could not install cage"
-        cage_bin="$(command -v cage || true)"
-        [[ -n "$cage_bin" ]] || die "cage was installed but it is not on PATH."
-        ok "cage"
-    else
-        ok "cage and foot"
+    local foot_bin cage_bin missing=()
+    command -v cage > /dev/null || missing+=(cage)
+    command -v foot > /dev/null || missing+=(foot)
+    if ((${#missing[@]})); then
+        local names="${missing[*]}"
+        command -v pacman > /dev/null || die "Install ${names// / and } and run this again with --kiosk. expressions itself is installed."
+        confirm "Install ${names// / and } (sudo pacman -S --needed ${names})?" \
+            || die "Install ${names// / and } and run this again with --kiosk. expressions itself is installed."
+        sudo pacman -S --needed --noconfirm "${missing[@]}" || die "could not install ${names// / and }"
     fi
+    cage_bin="$(command -v cage || true)"
+    foot_bin="$(command -v foot || true)"
+    [[ -n "$cage_bin" && -n "$foot_bin" ]] || die "cage and foot were installed but are not both on PATH."
+    ok "cage and foot"
     confirm "Take tty2 for the face? This disables the login prompt there. Ctrl+Alt+F1 comes back to the desktop." \
         || die "left tty2 alone. expressions itself is installed."
     ensure_wlr_randr
