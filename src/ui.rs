@@ -6,9 +6,9 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::face::{self, CANON_H, CANON_W};
+use crate::face;
 use crate::speech;
-use crate::state::{App, Shown};
+use crate::state::{App, Shown, ShownLine};
 use crate::theme::{self, Palette, Rgb};
 
 pub fn render(frame: &mut Frame, app: &App, palette: Palette) {
@@ -26,121 +26,96 @@ pub fn paint(buf: &mut Buffer, area: Rect, app: &App, palette: Palette) {
         .min(usize::from(area.width.saturating_sub(8)))
         .max(1);
     let shown = app.shown(measure);
-    let rows = shown.as_ref().map(stack_rows).unwrap_or(0);
-    let layout = face_layout(area, rows);
+    let room = shown.as_ref().map_or(0.0, stack_room);
+    let rows = shown.as_ref().map_or(0, stack_rows);
+    let layout = face_layout(area, room, rows);
     paint_face(buf, area, app, palette, &layout);
     if let Some(shown) = shown.as_ref() {
         paint_messages(buf, area, shown, layout.speech_y, palette);
     }
+    paint_version(buf, area, palette);
+    if let Some(caption) = app.caption() {
+        paint_caption(buf, area, caption, palette);
+    }
+    // Last, so the red reaches under the corner labels too.
     paint_rim(
         buf,
         area,
         palette,
         face::alert_rise(app.mood(), app.mood_age()),
     );
-    paint_version(buf, area, palette);
-    if let Some(caption) = app.caption() {
-        paint_caption(buf, area, caption, palette);
-    }
+}
+
+fn line_rows(line: &ShownLine) -> u16 {
+    u16::try_from(line.rows.len().max(1)).unwrap_or(u16::MAX)
 }
 
 fn stack_rows(shown: &Shown) -> u16 {
     shown
         .lines
         .iter()
-        .map(|line| u16::try_from(line.rows.len().max(1)).unwrap_or(u16::MAX))
+        .map(line_rows)
         .fold(0u16, u16::saturating_add)
 }
 
+/// Rows the lines ask for, eased: a line arriving or leaving asks for part of its rows.
+fn stack_room(shown: &Shown) -> f32 {
+    shown
+        .lines
+        .iter()
+        .map(|line| f32::from(line_rows(line)) * line.room)
+        .sum()
+}
+
 struct FaceLayout {
-    ox: i32,
-    oy: i32,
-    scale: i32,
+    /// Head center and radius, in half-block pixels.
+    cx: f32,
+    cy: f32,
+    radius: f32,
     speech_y: u16,
 }
 
-/// The face rests a little above center. Lines sit one row under the sprite,
-/// and the face moves up only when those lines would meet the caption.
-fn face_layout(area: Rect, stack_rows: u16) -> FaceLayout {
-    let avail_w = i32::from(area.width);
-    let avail_h = i32::from(area.height) * 2;
-    let scale = if avail_w < CANON_W || avail_h < CANON_H {
-        1
-    } else {
-        (avail_w / CANON_W).min(avail_h / CANON_H).clamp(1, 8)
-    };
-    let face_w = CANON_W * scale;
-    let face_h = CANON_H * scale;
-    let ox = i32::from(area.x) + (i32::from(area.width) - face_w) / 2;
-    let mut oy = i32::from(area.y) * 2 + (i32::from(area.height) * 2 - face_h) / 2;
-    if stack_rows == 0 {
-        oy -= (i32::from(area.height) * 2 / 16).min(6);
+/// The face and its lines are one block, a little above center. As a line
+/// arrives, the block grows and the face glides up to make room.
+fn face_layout(area: Rect, room: f32, rows: u16) -> FaceLayout {
+    let width = f32::from(area.width);
+    let height = f32::from(area.height) * 2.0;
+    let radius = (width * 0.19).min(height * 0.3).max(3.0);
+    // Space under the chin: the head may hop, squash, or grow a little.
+    let chin = radius * 1.08;
+    let gap = 4.0;
+    let lines = if room > 0.0 { gap + room * 2.0 } else { 0.0 };
+    let block = radius + chin + lines;
+    let top = f32::from(area.y) * 2.0;
+    let mut cy = top + (height - block) / 2.0 - height * 0.04 + radius;
+    // Keep the lines off the caption row, and the head on the screen.
+    let floor = top + (f32::from(area.height.saturating_sub(2))) * 2.0;
+    let needed = cy + chin + gap + f32::from(rows) * 2.0;
+    if rows > 0 && needed > floor {
+        cy -= (needed - floor).min(cy - top - radius * 0.9).max(0.0);
     }
-    let bottom_cell = |oy: i32| (oy + face_h - 1).div_euclid(2);
-    let mut speech_cell = bottom_cell(oy) + 2;
-    let limit = i32::from(area.y + area.height.saturating_sub(2));
-    if stack_rows > 0 {
-        let end = speech_cell + i32::from(stack_rows);
-        if end > limit {
-            let shift = end - limit;
-            oy -= shift * 2;
-            speech_cell -= shift;
-        }
-    }
-    let min_oy = i32::from(area.y) * 2;
-    if oy < min_oy {
-        speech_cell += (min_oy - oy).div_euclid(2);
-        oy = min_oy;
-    }
+    let speech_cell = ((cy + chin) / 2.0).ceil() + gap / 2.0;
     FaceLayout {
-        ox,
-        oy,
-        scale,
-        speech_y: u16::try_from(speech_cell.max(i32::from(area.y))).unwrap_or(area.y),
+        cx: f32::from(area.x) + width / 2.0,
+        cy,
+        radius,
+        speech_y: (speech_cell.max(f32::from(area.y)) as u16).max(area.y),
     }
 }
 
 fn paint_face(buf: &mut Buffer, area: Rect, app: &App, palette: Palette, layout: &FaceLayout) {
-    let mood = app.mood();
-    let age = app.mood_age();
-    let tick = app.tick();
-    let speaking = app.speaking();
-    let span = Span {
-        ox: layout.ox,
-        oy: layout.oy,
-        width: CANON_W * layout.scale,
-        height: CANON_H * layout.scale,
-        scale: layout.scale,
-    };
-    blit(buf, area, &span, |x, y| {
-        face::pixel(x, y, mood, age, tick, speaking, palette)
-    });
-}
-
-struct Span {
-    ox: i32,
-    oy: i32,
-    width: i32,
-    height: i32,
-    scale: i32,
-}
-
-fn blit(buf: &mut Buffer, area: Rect, span: &Span, sample: impl Fn(i32, i32) -> Rgb) {
-    let x0 = span.ox.max(i32::from(area.x));
-    let x1 = (span.ox + span.width).min(i32::from(area.x) + i32::from(area.width));
-    let y0 = span.oy.max(i32::from(area.y) * 2);
-    let y1 = (span.oy + span.height).min((i32::from(area.y) + i32::from(area.height)) * 2);
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
-    let cell_y0 = y0.div_euclid(2);
-    let cell_y1 = (y1 + 1).div_euclid(2);
+    let scene = face::Scene::new(&app.moment(), palette, layout.cx, layout.cy, layout.radius);
+    let (x0, y0, x1, y1) = scene.bounds();
+    let x0 = x0.max(i32::from(area.x));
+    let x1 = x1.min(i32::from(area.x) + i32::from(area.width));
+    let cell_y0 = y0.div_euclid(2).max(i32::from(area.y));
+    let cell_y1 = (y1 + 1)
+        .div_euclid(2)
+        .min(i32::from(area.y) + i32::from(area.height));
     for cy in cell_y0..cell_y1 {
-        let py_top = cy * 2;
-        let py_bot = py_top + 1;
         for cx in x0..x1 {
-            let top = pixel_at(cx, py_top, span, &sample);
-            let bot = pixel_at(cx, py_bot, span, &sample);
+            let top = scene.color(cx, cy * 2);
+            let bot = scene.color(cx, cy * 2 + 1);
             paint_pair(
                 buf,
                 u16::try_from(cx).unwrap_or(0),
@@ -152,25 +127,8 @@ fn blit(buf: &mut Buffer, area: Rect, span: &Span, sample: impl Fn(i32, i32) -> 
     }
 }
 
-fn pixel_at(tx: i32, ty: i32, span: &Span, sample: &impl Fn(i32, i32) -> Rgb) -> Option<Rgb> {
-    if span.scale <= 0
-        || tx < span.ox
-        || ty < span.oy
-        || tx >= span.ox + span.width
-        || ty >= span.oy + span.height
-    {
-        return None;
-    }
-    Some(sample(
-        (tx - span.ox) / span.scale,
-        (ty - span.oy) / span.scale,
-    ))
-}
-
-fn paint_pair(buf: &mut Buffer, x: u16, y: u16, top: Option<Rgb>, bot: Option<Rgb>) {
+fn paint_pair(buf: &mut Buffer, x: u16, y: u16, top: Rgb, bot: Rgb) {
     let field = (0, 0, 0);
-    let top = top.unwrap_or(field);
-    let bot = bot.unwrap_or(field);
     let (ch, fg, bg) = match (top == field, bot == field) {
         (true, true) => return,
         (false, false) if top == bot => ('█', top, field),
@@ -185,19 +143,25 @@ fn paint_messages(buf: &mut Buffer, area: Rect, shown: &Shown, mut y: u16, palet
     let floor = area.y + area.height.saturating_sub(2);
     for line in &shown.lines {
         if line.strength < 0.02 || y >= floor {
-            y = y.saturating_add(u16::try_from(line.rows.len().max(1)).unwrap_or(1));
+            y = y.saturating_add(line_rows(line));
             continue;
         }
         let ink = theme::mix(palette.ink, palette.field, 1.0 - line.strength);
         // The age is fainter than its line, and it is not part of the centering.
         let age_ink = theme::mix(ink, palette.field, 0.45);
         let age_cols = u16::try_from(UnicodeWidthStr::width(line.age.as_str())).unwrap_or(0);
+        let mut left = line.typed;
         for (index, row) in line.rows.iter().enumerate() {
             if y >= floor {
                 break;
             }
+            // Rows are placed by their full width, so typing never shifts the words.
             let row_cols = u16::try_from(UnicodeWidthStr::width(row.as_str())).unwrap_or(0);
             let mut x = area.x + area.width.saturating_sub(row_cols) / 2;
+            let count = row.chars().count();
+            let typed: String = row.chars().take(left).collect();
+            // The space the wrap dropped between rows counts as a letter.
+            left = left.saturating_sub(count + 1);
             if index == 0 {
                 let tail = age_cols.saturating_add(2);
                 let right = x.saturating_add(row_cols).saturating_add(tail);
@@ -205,7 +169,7 @@ fn paint_messages(buf: &mut Buffer, area: Rect, shown: &Shown, mut y: u16, palet
                 if right > limit {
                     x = x.saturating_sub(right - limit);
                 }
-                put_str(buf, area, x, y, row, ink, palette.field);
+                put_str(buf, area, x, y, &typed, ink, palette.field);
                 put_str(
                     buf,
                     area,
@@ -216,27 +180,33 @@ fn paint_messages(buf: &mut Buffer, area: Rect, shown: &Shown, mut y: u16, palet
                     palette.field,
                 );
             } else {
-                put_str(buf, area, x, y, row, ink, palette.field);
+                put_str(buf, area, x, y, &typed, ink, palette.field);
             }
             y = y.saturating_add(1);
         }
     }
 }
 
+/// Alert: red rises in from the edges and holds. The middle of the screen stays black.
 fn paint_rim(buf: &mut Buffer, area: Rect, palette: Palette, rise: f32) {
     if rise <= 0.01 || area.width < 2 || area.height < 2 {
         return;
     }
-    let color = theme::mix(palette.field, palette.alert, rise);
+    // A cell is about twice as tall as it is wide, so the rim is twice as many columns deep.
+    let depth = (f32::from(area.height) * 0.14).clamp(1.5, 6.0);
     let right = area.x + area.width - 1;
     let bottom = area.y + area.height - 1;
-    for x in area.x..=right {
-        tint(buf, x, area.y, color);
-        tint(buf, x, bottom, color);
-    }
     for y in area.y..=bottom {
-        tint(buf, area.x, y, color);
-        tint(buf, right, y, color);
+        for x in area.x..=right {
+            let across = f32::from((x - area.x).min(right - x)) / 2.0;
+            let down = f32::from((y - area.y).min(bottom - y));
+            let edge = across.min(down);
+            if edge >= depth {
+                continue;
+            }
+            let t = 1.0 - edge / depth;
+            blend(buf, x, y, palette.alert, rise * t * t * t * 0.9);
+        }
     }
 }
 
@@ -274,9 +244,15 @@ fn paint_version(buf: &mut Buffer, area: Rect, palette: Palette) {
     put_str(buf, area, x, y, text, faint, palette.field);
 }
 
-fn tint(buf: &mut Buffer, x: u16, y: u16, color: Rgb) {
+/// Moves both colors of a cell toward `color`, so half-blocks and words tint evenly.
+fn blend(buf: &mut Buffer, x: u16, y: u16, color: Rgb, amount: f32) {
     if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
-        cell.set_bg(color_of(color));
+        let toward = |current: Color| match current {
+            Color::Rgb(r, g, b) => color_of(theme::mix((r, g, b), color, amount)),
+            _ => color_of(theme::mix((0, 0, 0), color, amount)),
+        };
+        let (fg, bg) = (toward(cell.fg), toward(cell.bg));
+        cell.set_fg(fg).set_bg(bg);
     }
 }
 
@@ -382,7 +358,12 @@ mod tests {
         let opening = text_of(&frame(&app));
         assert!(!opening.contains("beta"), "the line eases in\n{opening}");
 
+        // A breath, then the words type out at the pace the mouth says them.
         app.advance(20);
+        let typing = text_of(&frame(&app));
+        assert!(typing.contains("be"), "{typing}");
+        assert!(!typing.contains("beta is"), "{typing}");
+        app.advance(60);
         let buf = frame(&app);
         let y = row_with(&buf, "beta is the word");
         assert!(
@@ -397,7 +378,7 @@ mod tests {
             usize::from((buf.area.width - width) / 2),
             "the words are centered\n{row}"
         );
-        let age_at = row.find("now").unwrap();
+        let age_at = row.find("1s").unwrap();
         assert!(
             age_at > start + "beta is the word".len(),
             "the age sits to the right\n{row}"
@@ -409,10 +390,10 @@ mod tests {
 
         app.advance(63);
         let aged = row_text(&frame(&app), row_with(&frame(&app), "beta is the word"));
-        assert!(aged.contains("1s"), "{aged}");
+        assert!(aged.contains("2s"), "{aged}");
 
         app.say("gamma takes over").unwrap();
-        app.advance(20);
+        app.advance(80);
         let buf = frame(&app);
         let gamma = row_with(&buf, "gamma takes over");
         let beta = row_with(&buf, "beta is the word");
@@ -429,7 +410,7 @@ mod tests {
         .fg;
         assert_ne!(gamma_fg, beta_fg, "the older line is quieter");
 
-        app.advance(56_172);
+        app.advance(56_052);
         let buf = frame(&app);
         let beta = row_with(&buf, "beta is the word");
         let fading = buf[Position::new(
@@ -453,9 +434,11 @@ mod tests {
         let buf = frame(&app);
         let corner = buf[Position::new(0, 0)].bg;
         assert_ne!(corner, Color::Rgb(0, 0, 0));
-        // Inside the screen and outside the face, so the rim is the only red.
-        let mid = buf[Position::new(1, 1)].bg;
-        assert_eq!(mid, Color::Rgb(0, 0, 0));
+        let inside = buf[Position::new(2, 2)].bg;
+        assert_ne!(inside, corner, "the red falls off away from the edge");
+        // Past the rim and beside the face, the field is still black.
+        let clear = buf[Position::new(14, 20)].bg;
+        assert_eq!(clear, Color::Rgb(0, 0, 0));
     }
 
     #[test]
@@ -529,14 +512,16 @@ mod tests {
             .unwrap_or_else(|| panic!("{needle} is not on screen\n{}", text_of(buf)))
     }
 
+    /// One byte per cell, so a byte offset is a column. Face pixels read as `#`.
     fn row_text(buf: &Buffer, y: u16) -> String {
         (0..buf.area.width)
             .map(|x| {
-                buf[Position::new(x, y)]
+                let ch = buf[Position::new(x, y)]
                     .symbol()
                     .chars()
                     .next()
-                    .unwrap_or(' ')
+                    .unwrap_or(' ');
+                if ch.is_ascii() { ch } else { '#' }
             })
             .collect()
     }

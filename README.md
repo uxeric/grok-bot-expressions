@@ -23,7 +23,8 @@ The project is `grok-bot-expressions`. The command is `expressions`.
 
 ```diff
 + [ ok ] one round head, two vertical eyes
-+ [ ok ] nine moods, one motion each
++ [ ok ] nine moods, one motion each, eased from one to the next
++ [ ok ] the mouth says the line as it types out
 + [ ok ] a line of at most 240 characters, kept for 15 minutes
 + [ ok ] the bot drives it through a socket, or through MCP
 + [ ok ] lives on tty2, in true color, with the desktop still on tty1
@@ -31,7 +32,7 @@ The project is `grok-bot-expressions`. The command is `expressions`.
 + [ ok ] the kiosk goes dark an hour after the last line
 ```
 
-`expressions` keeps a face on the screen. The eyes are the whole product. A line appears under the face when there is something to say, and it stays for 15 minutes. The head is the Omarchy foreground. The eyes are black. The field is black.
+`expressions` keeps a face on the screen. The eyes are the whole product. A line appears under the face when there is something to say, and it stays for 15 minutes. The head is the Omarchy foreground, lit from the upper left and shaded toward the theme's muted color. The eyes are black, with a catchlight. The field is black.
 
 <p align="center">
 <img src="assets/readme/face.png" width="640" alt="The face as the terminal draws it: a round head, two vertical eyes, and under it the line: the build is finished.">
@@ -73,7 +74,7 @@ expressions --list                   # the mood names
 expressions --update                 # install the latest build and restart the face
 ```
 
-`emote` and `say` take `--from <name>` and `--for <seconds>`. The name is a small label in the corner. A line stays for 15 minutes, centered under the face, with how long ago it was sent at its right. Up to 5 lines from that window are shown. The newest sits nearest the face. At 15 minutes that line fades, and the ones below it move up. The mouth stops after 6 seconds. `--for 3` stops the mouth sooner, and `--for` past 6 is refused. On `emote`, `--for 30` returns the mood to idle after 30 seconds.
+`emote` and `say` take `--from <name>` and `--for <seconds>`. The name is a small label in the corner. A line stays for 15 minutes, centered under the face, with how long ago it was sent at its right. Up to 5 lines from that window are shown. The newest sits nearest the face. At 15 minutes that line fades, and the ones below it move up. The line types out at a speaking pace while the mouth says it, so a short line is said in about a second. The mouth stops after 6 seconds at most, and a long line types faster to fit. `--for 3` makes that 3, and `--for` past 6 is refused. On `emote`, `--for 30` returns the mood to idle after 30 seconds.
 
 Each `say` is kept. The face remembers the last 10, and a line that was not on screen takes a place when one leaves. `clear` takes them down. `clear --from <name>` takes down that speaker and leaves the rest. Anything past 240 characters is refused, so the bot rewrites it.
 
@@ -89,17 +90,19 @@ With nothing to say, the face sits a little above center. Lines are centered und
 
 | Mood | What it does |
 |---|---|
-| `idle` | Eyes open. A slow blink |
-| `attentive` | The eyes open a little |
-| `thinking` | The eyes drift up |
-| `working` | The eyes narrow and track |
-| `pleased` | The eyes become arcs |
-| `surprised` | The eyes open round |
-| `concerned` | The eyes tilt in |
-| `alert` | The eyes open wide. The field rises once to a red rim and holds |
-| `asleep` | The eyes shut. The face dims and breathes, and draws more slowly |
+| `idle` | Eyes open. They blink at no fixed beat, sometimes twice, and glance around the room |
+| `attentive` | The head perks up and the eyes open a little. They stay on you |
+| `thinking` | The eyes look up and to one side, the head tilts, and every few seconds the look moves across |
+| `working` | The eyes narrow and read: along a row, a quick sweep back, the next row |
+| `pleased` | The eyes become arches, a small smile, and a hop that squashes on landing |
+| `surprised` | The eyes pop round, the head jumps, and the mouth makes an o |
+| `concerned` | The lids slant up in the middle, the eyes drop, the head tips, and a small frown wavers |
+| `alert` | A startle shake, wide eyes, a tight mouth. Red rises in from the edges, lights the rim of the head, and holds |
+| `asleep` | Closed curves for eyes. The head nods to one side, dims, and breathes, and draws more slowly |
 
-While a line is still new, the mouth opens and closes. It stops after 6 seconds. The line stays. The mood stays what you set.
+Moods ease into each other over about a fifth of a second, and most changes are covered by a blink. Setting the mood the face already has does not start it over.
+
+When a line arrives, the face makes room for it, glances down at it, takes a breath, and says it. The mouth follows the letters: open on vowels, round on o and u, closed on m, b, and p. The line stays. The mood stays what you set.
 
 `alert` uses a deep red of its own. The theme's red token is left alone.
 
@@ -183,7 +186,7 @@ These work when you run `expressions` in a terminal. The kiosk ignores the keybo
 
 > [!TIP]
 > **Does it eat CPU?**<br>
-> Awake, it draws about every 16 ms. `asleep`, with nothing on the line, it waits 200 ms between frames. Dark panels wait that long too.
+> Awake, it draws about every 16 ms, and a frame takes about a millisecond at 1080p. The head holds still while awake, so only the eyes and the mouth repaint. `asleep`, once it is not talking, waits 200 ms between frames. Dark panels wait that long too.
 
 > [!TIP]
 > **The kiosk went dark.**<br>
@@ -208,8 +211,8 @@ cargo test
 | `src/main.rs` | The terminal, the clock, the accept loop |
 | `src/cli.rs` | Arguments and `--help` |
 | `src/state.rs` | The mood, the lines, the clocks |
-| `src/face.rs` | The head, the eyes, the mouth |
-| `src/ui.rs` | Field, face, lines, alert rim |
+| `src/face.rs` | The head, the eyes, the mouth, as smooth shapes. Each mood's pose and motion |
+| `src/ui.rs` | Field, face, typed lines, alert rim |
 | `src/speech.rs` | The 240 character limit and the wrap |
 | `src/theme.rs` | Foreground and muted from the Omarchy theme. Alert red is fixed |
 | `src/ipc.rs` | The unix socket, and the TCP port |

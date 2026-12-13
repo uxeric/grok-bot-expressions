@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
+use crate::face::{Moment, Voice};
 use crate::mood::Mood;
 use crate::protocol::{self, After, Request};
 use crate::speech;
@@ -21,6 +22,11 @@ const KEEP_MS: u64 = 15 * 60 * 1000;
 const FADE_MS: u64 = 1_000;
 /// A new line eases in over this long, so it does not pop onto the face.
 const ARRIVE_MS: u64 = 200;
+/// The face makes room for a new line over this long.
+const MAKE_ROOM_MS: u64 = 420;
+/// Speaking pace, per character, and a breath before the first.
+const LETTER_MS: u64 = 62;
+const BREATH_MS: u64 = 240;
 /// The kiosk turns the panels off after this long with no new line.
 const QUIET_MS: u64 = 60 * 60 * 1000;
 
@@ -29,6 +35,8 @@ const QUIET_MS: u64 = 60 * 60 * 1000;
 pub struct App {
     mood: Mood,
     mood_age: u64,
+    /// The mood before this one, and how long it had been held.
+    previous: Option<(Mood, u64)>,
     mood_from: Option<String>,
     /// Milliseconds left before the mood returns to idle. Absent holds.
     mood_hold_ms: Option<u64>,
@@ -57,8 +65,8 @@ struct Message {
     text: String,
     from: Option<String>,
     age_ms: u64,
-    /// Mouth time left. Absent once the face has stopped talking.
-    talk_ms: Option<u64>,
+    /// How long the line takes to say. The mouth moves and the words type out over this.
+    speak_ms: u64,
     /// Set once this line has started to leave.
     fade_ms: Option<u64>,
     arrive_ms: u64,
@@ -70,6 +78,10 @@ pub struct ShownLine {
     pub age: String,
     /// 1 is the full foreground. Older lines, the entrance, and the fade sit closer to 0.
     pub strength: f32,
+    /// Characters typed so far, counted across `rows`.
+    pub typed: usize,
+    /// How much room the line takes, from 0 while it arrives to 1, and back to 0 as it leaves.
+    pub room: f32,
 }
 
 /// The lines the screen should draw, newest first.
@@ -83,6 +95,7 @@ impl App {
         Self {
             mood: Mood::Idle,
             mood_age: 0,
+            previous: None,
             mood_from: None,
             mood_hold_ms: None,
             tick: 0,
@@ -127,10 +140,11 @@ impl App {
         speaker.or(self.mood_from.as_deref())
     }
 
-    /// Asleep, with nothing to say, so the loop can wait longer.
+    /// Asleep and not talking, so the loop can wait longer. Lines still on screen
+    /// only age and fade, and that reads fine at a slower frame.
     #[must_use]
     pub fn resting(&self) -> bool {
-        self.mood == Mood::Asleep && self.messages.is_empty()
+        self.mood == Mood::Asleep && !self.speaking()
     }
 
     /// An hour has passed since the last line. The kiosk turns the panels off.
@@ -139,18 +153,43 @@ impl App {
         self.quiet_ms >= QUIET_MS
     }
 
-    /// The mouth moves for the newest line, and only while its few seconds last.
+    /// The mouth moves for the newest line, while it is being said.
     #[must_use]
     pub fn speaking(&self) -> bool {
         self.messages
             .front()
-            .is_some_and(|message| message.talk_ms.is_some() && message.fade_ms.is_none())
+            .is_some_and(|message| message.fade_ms.is_none() && message.age_ms < message.speak_ms)
+    }
+
+    /// What the face needs to draw this frame.
+    #[must_use]
+    pub fn moment(&self) -> Moment {
+        let newest = self
+            .messages
+            .front()
+            .filter(|message| message.fade_ms.is_none());
+        let voice = newest.filter(|_| self.speaking()).and_then(|message| {
+            // The mouth waits out the breath, like the words do.
+            let breath = BREATH_MS.min(message.speak_ms / 3);
+            Voice::speaking(
+                &message.text,
+                message.age_ms.saturating_sub(breath),
+                message.speak_ms - breath,
+            )
+        });
+        Moment {
+            mood: self.mood,
+            age: self.mood_age,
+            previous: self.previous,
+            tick: self.tick,
+            voice,
+            line_ms: newest.map(|message| message.arrive_ms),
+        }
     }
 
     /// A key on this terminal picked a mood. That clears a remote timeout.
     pub fn emote(&mut self, mood: Mood) {
-        self.mood = mood;
-        self.mood_age = 0;
+        self.switch_mood(mood);
         self.mood_from = None;
         self.mood_hold_ms = None;
         self.touch();
@@ -240,6 +279,8 @@ impl App {
                     rows: speech::wrap(&message.text, measure),
                     age: age_label(message.age_ms),
                     strength: strength(message, place),
+                    typed: typed(message),
+                    room: room(message),
                 }
             })
             .collect();
@@ -310,8 +351,7 @@ impl App {
             None => None,
         };
         let hold_ms = hold_ms(for_secs)?;
-        self.mood = mood;
-        self.mood_age = 0;
+        self.switch_mood(mood);
         self.mood_from = from;
         self.mood_hold_ms = hold_ms;
         self.touch();
@@ -381,6 +421,16 @@ impl App {
         u64::try_from(ms).unwrap_or(u64::MAX)
     }
 
+    /// The same mood again keeps its clock, so a repeated `emote` does not start it over.
+    fn switch_mood(&mut self, mood: Mood) {
+        if mood == self.mood {
+            return;
+        }
+        self.previous = Some((self.mood, self.mood_age));
+        self.mood = mood;
+        self.mood_age = 0;
+    }
+
     fn touch(&mut self) {
         self.last_command = Some(Instant::now());
     }
@@ -389,7 +439,6 @@ impl App {
         for message in &mut self.messages {
             if leave(message) && message.fade_ms.is_none() {
                 message.fade_ms = Some(0);
-                message.talk_ms = None;
             }
         }
         self.touch();
@@ -426,8 +475,7 @@ impl App {
         };
         if left <= ms {
             self.mood_hold_ms = None;
-            self.mood = Mood::Idle;
-            self.mood_age = 0;
+            self.switch_mood(Mood::Idle);
             self.mood_from = None;
         } else {
             self.mood_hold_ms = Some(left - ms);
@@ -439,15 +487,11 @@ impl App {
         for (index, message) in self.messages.iter_mut().enumerate() {
             message.age_ms = message.age_ms.saturating_add(ms);
             message.arrive_ms = message.arrive_ms.saturating_add(ms);
-            if let Some(left) = message.talk_ms {
-                message.talk_ms = if left > ms { Some(left - ms) } else { None };
-            }
             if let Some(fade) = message.fade_ms.as_mut() {
                 *fade = fade.saturating_add(ms);
             } else if message.age_ms >= KEEP_MS && on_screen.contains(&index) {
                 // Only the time past 15 minutes belongs to the fade.
                 message.fade_ms = Some(message.age_ms - KEEP_MS);
-                message.talk_ms = None;
             }
         }
         self.messages.retain(|message| match message.fade_ms {
@@ -467,11 +511,14 @@ fn prepare_message(
         Some(name) => Some(protocol::check_from(&name)?),
         None => None,
     };
+    let text = text.trim().to_string();
+    let natural = BREATH_MS + LETTER_MS * u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+    let speak_ms = natural.min(line_hold_ms(for_secs)?);
     Ok(Message {
-        text: text.trim().to_string(),
+        text,
         from,
         age_ms: 0,
-        talk_ms: Some(line_hold_ms(for_secs)?),
+        speak_ms,
         fade_ms: None,
         arrive_ms: 0,
     })
@@ -498,6 +545,30 @@ fn age_label(ms: u64) -> String {
     } else {
         format!("{}m", (secs / 60).min(15))
     }
+}
+
+/// Letters typed so far. The words keep pace with the mouth, after a breath.
+fn typed(message: &Message) -> usize {
+    let count = message.text.chars().count();
+    if message.age_ms >= message.speak_ms {
+        return count;
+    }
+    let spoken = message
+        .speak_ms
+        .saturating_sub(BREATH_MS.min(message.speak_ms / 3));
+    let into = message.age_ms.saturating_sub(message.speak_ms - spoken);
+    let ratio = into as f32 / spoken.max(1) as f32;
+    ((count as f32 * ratio).ceil() as usize).min(count)
+}
+
+fn room(message: &Message) -> f32 {
+    let t = (message.arrive_ms as f32 / MAKE_ROOM_MS as f32).clamp(0.0, 1.0);
+    let arrive = t * t * (3.0 - 2.0 * t);
+    let fade = match message.fade_ms {
+        Some(fade) => 1.0 - (fade as f32 / FADE_MS as f32).clamp(0.0, 1.0),
+        None => 1.0,
+    };
+    arrive * fade
 }
 
 fn strength(message: &Message, place: usize) -> f32 {
