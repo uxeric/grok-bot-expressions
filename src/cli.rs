@@ -2,6 +2,7 @@
 
 use crate::mood::Mood;
 use crate::protocol;
+use crate::ui::Face;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -10,8 +11,8 @@ pub enum Command {
     Show {
         kiosk: bool,
         listen: Option<String>,
-        /// The skull instead of the round face.
-        skull: bool,
+        /// The round face, or `--skull` or `--neon`.
+        face: Face,
     },
     Emote {
         mood: String,
@@ -47,6 +48,7 @@ Usage:
   expressions                       the face, in this terminal
   expressions --kiosk               the face, ignoring the keyboard
   expressions --skull               the skull instead of the round face
+  expressions --neon                a neon sign instead of the round face
   expressions --listen ADDR         also accept TCP on ADDR (needs EXPRESSIONS_TOKEN)
   expressions emote <mood>          set the mood
   expressions say <text>            put up one line, at most 240 characters
@@ -108,7 +110,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         None => Ok(Command::Show {
             kiosk: false,
             listen: None,
-            skull: false,
+            face: Face::Round,
         }),
         Some("--help" | "-h") if args.len() == 1 => Ok(Command::Help),
         Some("--version" | "-V") if args.len() == 1 => Ok(Command::Version),
@@ -117,7 +119,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("mcp") if args.len() == 1 => Ok(Command::Mcp),
         Some("ping") if args.len() == 1 => Ok(Command::Ping),
         Some("quit") if args.len() == 1 => Ok(Command::Quit),
-        Some("--kiosk" | "--listen" | "--skull") => parse_show(args),
+        Some("--kiosk" | "--listen" | "--skull" | "--neon") => parse_show(args),
         Some(flag) if flag.starts_with("--listen=") => parse_show(args),
         Some("clear") => parse_clear(&args[1..]),
         Some("status") => parse_status(&args[1..]),
@@ -135,13 +137,23 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 fn parse_show(args: &[String]) -> Result<Command, String> {
     let mut kiosk = false;
     let mut listen = None;
-    let mut skull = false;
+    let mut face = Face::Round;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let (name, inline) = split_opt(arg);
         match name {
             "--kiosk" if inline.is_none() => kiosk = true,
-            "--skull" if inline.is_none() => skull = true,
+            "--skull" | "--neon" if inline.is_none() => {
+                let picked = if name == "--skull" {
+                    Face::Skull
+                } else {
+                    Face::Neon
+                };
+                if face != Face::Round && face != picked {
+                    return Err("--skull and --neon are two faces; pick one".into());
+                }
+                face = picked;
+            }
             "--listen" => listen = Some(take_value("listen needs an address", inline, &mut rest)?),
             _ => {
                 return Err(format!("unknown option `{arg}` (try expressions --help)"));
@@ -151,7 +163,7 @@ fn parse_show(args: &[String]) -> Result<Command, String> {
     Ok(Command::Show {
         kiosk,
         listen,
-        skull,
+        face,
     })
 }
 
@@ -309,7 +321,7 @@ mod tests {
             Command::Show {
                 kiosk: false,
                 listen: None,
-                skull: false
+                face: Face::Round
             }
         );
         assert_eq!(
@@ -317,7 +329,7 @@ mod tests {
             Command::Show {
                 kiosk: true,
                 listen: None,
-                skull: false
+                face: Face::Round
             }
         );
         assert_eq!(
@@ -325,15 +337,24 @@ mod tests {
             Command::Show {
                 kiosk: true,
                 listen: None,
-                skull: true
+                face: Face::Skull
             }
         );
+        assert_eq!(
+            parse(&args(&["--kiosk", "--neon"])).unwrap(),
+            Command::Show {
+                kiosk: true,
+                listen: None,
+                face: Face::Neon
+            }
+        );
+        assert!(parse(&args(&["--skull", "--neon"])).is_err());
         assert_eq!(
             parse(&args(&["--listen", "100.1.2.3:7878", "--kiosk"])).unwrap(),
             Command::Show {
                 kiosk: true,
                 listen: Some("100.1.2.3:7878".into()),
-                skull: false
+                face: Face::Round
             }
         );
         assert_eq!(

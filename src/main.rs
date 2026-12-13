@@ -54,8 +54,8 @@ fn main() -> ExitCode {
         Ok(Command::Show {
             kiosk,
             listen,
-            skull,
-        }) => show(&args, kiosk, listen, skull),
+            face,
+        }) => show(&args, kiosk, listen, face),
         Ok(command) => match client_request(command) {
             Ok((request, json)) => client(request, json),
             Err(message) => {
@@ -70,12 +70,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn show(args: &[String], kiosk: bool, listen: Option<String>, skull: bool) -> ExitCode {
-    let face = if skull {
-        ui::Face::Skull
-    } else {
-        ui::Face::Round
-    };
+fn show(args: &[String], kiosk: bool, listen: Option<String>, face: ui::Face) -> ExitCode {
     if !stdout().is_terminal() {
         eprintln!("expressions: not a terminal");
         return ExitCode::from(1);

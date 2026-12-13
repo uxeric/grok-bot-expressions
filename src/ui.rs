@@ -7,9 +7,11 @@ use ratatui::style::Color;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::face;
+use crate::glyphs;
+use crate::neon;
 use crate::skull;
 use crate::speech;
-use crate::state::{App, Shown, ShownLine};
+use crate::state::{App, ShownLine};
 use crate::theme::{self, Palette, Rgb};
 
 /// What the terminal can show.
@@ -43,6 +45,8 @@ pub enum Face {
     Round,
     /// Red scanline bone, three embers, and a glitch. `--skull`.
     Skull,
+    /// Pink and blue glass tubes on a brick wall. `--neon`.
+    Neon,
 }
 
 /// What the terminal can show, the shape of its cells, and which face.
@@ -101,6 +105,7 @@ pub fn paint(buf: &mut Buffer, area: Rect, app: &App, palette: Palette, display:
     let palette = match display.face {
         Face::Round => palette,
         Face::Skull => skull::PALETTE,
+        Face::Neon => neon::PALETTE,
     };
     if area.width == 0 || area.height == 0 {
         return;
@@ -111,15 +116,19 @@ pub fn paint(buf: &mut Buffer, area: Rect, app: &App, palette: Palette, display:
         .min(usize::from(area.width.saturating_sub(8)))
         .max(1);
     let shown = app.shown(measure);
-    let room = shown.as_ref().map_or(0.0, stack_room);
-    let rows = shown.as_ref().map_or(0, stack_rows);
+    let speech = shown.as_ref().map(|shown| Speech::plan(&shown.lines, area));
+    let room = speech.as_ref().map_or(0.0, |speech| speech.room);
+    let rows = speech.as_ref().map_or(0, |speech| speech.rows);
     let layout = face_layout(area, room, rows, display.tall);
     paint_face(buf, area, app, palette, display, &layout);
-    if let Some(shown) = shown.as_ref() {
-        paint_messages(buf, area, shown, layout.speech_y, palette);
+    if let Some(speech) = speech.as_ref() {
+        speech.paint(buf, area, layout.speech_y, palette, display.face);
     }
     paint_version(buf, area, palette);
-    if let Some(caption) = app.caption() {
+    // A line names its own speaker. The corner names who set the mood.
+    if speech.is_none()
+        && let Some(caption) = app.caption()
+    {
         paint_caption(buf, area, caption, palette);
     }
     // Last, so the red reaches under the corner labels too.
@@ -138,21 +147,381 @@ fn line_rows(line: &ShownLine) -> u16 {
     u16::try_from(line.rows.len().max(1)).unwrap_or(u16::MAX)
 }
 
-fn stack_rows(shown: &Shown) -> u16 {
-    shown
-        .lines
-        .iter()
-        .map(line_rows)
-        .fold(0u16, u16::saturating_add)
+fn cols(text: &str) -> u16 {
+    u16::try_from(UnicodeWidthStr::width(text)).unwrap_or(u16::MAX)
 }
 
-/// Rows the lines ask for, eased: a line arriving or leaving asks for part of its rows.
-fn stack_room(shown: &Shown) -> f32 {
-    shown
-        .lines
+/// Rows of large type the newest line may take, and how wide it may run.
+const BIG_ROWS: usize = 3;
+const BIG_MEASURE: usize = 36;
+/// Terminal rows one row of large type takes.
+const BIG_CELLS: u16 = (glyphs::LEADING / 2) as u16;
+
+/// The lines under the face, set for this frame. The newest is said in large
+/// type made of the face's own pixels, when it fits. The ones before it are a
+/// quiet log, their ages hanging in the margin.
+struct Speech<'a> {
+    lines: &'a [ShownLine],
+    /// The newest line in rows of large type. None sets it in the terminal's type.
+    big: Option<Vec<String>>,
+    /// Rows the speech takes, and the same eased while a line arrives or leaves.
+    rows: u16,
+    room: f32,
+    /// The column everything shares a left edge in, and the margin for the ages.
+    width: u16,
+    gutter: u16,
+}
+
+impl<'a> Speech<'a> {
+    fn plan(lines: &'a [ShownLine], area: Rect) -> Self {
+        let big = big_rows(lines, area);
+        let rows = speech_rows(lines, big.as_ref(), false);
+        // A new line grows in from the layout before it, so nothing jumps.
+        let room = match lines.split_first() {
+            Some((newest, rest)) => {
+                let before = speech_rows(rest, big_rows(rest, area).as_ref(), true);
+                let now = speech_rows(lines, big.as_ref(), true);
+                before + (now - before) * newest.room
+            }
+            None => 0.0,
+        };
+        let (newest, older) = lines
+            .split_first()
+            .map_or((None, &[][..]), |(n, o)| (Some(n), o));
+        let voice = match (&big, newest) {
+            (Some(rows), _) => rows
+                .iter()
+                .map(|row| u16::try_from(row.chars().count() * glyphs::ADVANCE).unwrap_or(0))
+                .max()
+                .unwrap_or(0)
+                .saturating_sub(1),
+            (None, Some(line)) => line.rows.iter().map(|row| cols(row)).max().unwrap_or(0),
+            (None, None) => 0,
+        };
+        let meta = newest.map_or(0, |line| cols(&meta_text(line)));
+        let log = older
+            .iter()
+            .flat_map(|line| line.rows.iter())
+            .map(|row| cols(row))
+            .max()
+            .unwrap_or(0);
+        let gutter = older
+            .iter()
+            .map(|line| cols(&line.age))
+            .max()
+            .map_or(0, |age| age + 2);
+        Self {
+            lines,
+            big,
+            rows: rows.ceil() as u16,
+            room,
+            width: voice.max(meta).max(log),
+            gutter,
+        }
+    }
+
+    /// The left edge of the column: centered, with room for the ages to hang.
+    fn left(&self, area: Rect) -> u16 {
+        let centered = area.x + area.width.saturating_sub(self.width) / 2;
+        let right_most = (area.x + area.width).saturating_sub(self.width.saturating_add(1));
+        centered.min(right_most).max(area.x + self.gutter + 1)
+    }
+
+    fn paint(&self, buf: &mut Buffer, area: Rect, top: u16, palette: Palette, face: Face) {
+        let Some((newest, older)) = self.lines.split_first() else {
+            return;
+        };
+        let floor = area.y + area.height.saturating_sub(2);
+        let left = self.left(area);
+        let fade = |strength: f32| theme::mix(palette.ink, palette.field, 1.0 - strength);
+        let mut y = top;
+        let voice = fade(newest.strength);
+        if newest.strength >= 0.02 {
+            match &self.big {
+                Some(rows) => paint_big(
+                    buf,
+                    area,
+                    (left, y, floor),
+                    rows,
+                    newest.typed,
+                    voice,
+                    palette,
+                    face,
+                ),
+                None => paint_small(
+                    buf,
+                    area,
+                    (left, y, floor),
+                    &newest.rows,
+                    newest.typed,
+                    voice,
+                    palette,
+                ),
+            }
+        }
+        y = y.saturating_add(match &self.big {
+            Some(rows) => BIG_CELLS * u16::try_from(rows.len()).unwrap_or(0),
+            None => line_rows(newest),
+        });
+        if y < floor && newest.strength >= 0.02 {
+            let mut x = left;
+            if let Some(from) = &newest.from {
+                put_str(
+                    buf,
+                    area,
+                    x,
+                    y,
+                    from,
+                    fade(newest.strength * 0.6),
+                    palette.field,
+                );
+                x = x.saturating_add(cols(from) + 2);
+            }
+            put_str(
+                buf,
+                area,
+                x,
+                y,
+                &newest.age,
+                fade(newest.strength * 0.38),
+                palette.field,
+            );
+        }
+        y = y.saturating_add(2);
+        for line in older {
+            if line.strength < 0.02 {
+                y = y.saturating_add(line_rows(line));
+                continue;
+            }
+            if y >= floor {
+                break;
+            }
+            let age_x = left.saturating_sub(cols(&line.age) + 2);
+            put_str(
+                buf,
+                area,
+                age_x,
+                y,
+                &line.age,
+                fade(line.strength * 0.3),
+                palette.field,
+            );
+            for row in &line.rows {
+                if y >= floor {
+                    break;
+                }
+                put_str(
+                    buf,
+                    area,
+                    left,
+                    y,
+                    row,
+                    fade(line.strength * 0.6),
+                    palette.field,
+                );
+                y = y.saturating_add(1);
+            }
+        }
+    }
+}
+
+/// The speaker, if the line names one, and how long ago it was said.
+fn meta_text(line: &ShownLine) -> String {
+    match &line.from {
+        Some(from) => format!("{from}  {}", line.age),
+        None => line.age.clone(),
+    }
+}
+
+/// The newest line in rows of large type, if every letter is in the font, no
+/// word is wider than a row, and it fits in a few rows above the log.
+fn big_rows(lines: &[ShownLine], area: Rect) -> Option<Vec<String>> {
+    let (newest, older) = lines.split_first()?;
+    let text = newest.rows.join(" ");
+    let measure = (usize::from(area.width.saturating_sub(4)) / glyphs::ADVANCE).min(BIG_MEASURE);
+    if measure < 10 || !glyphs::covers(&text) {
+        return None;
+    }
+    if text
+        .split_whitespace()
+        .any(|word| word.chars().count() > measure)
+    {
+        return None;
+    }
+    let rows = speech::wrap(&text, measure);
+    if rows.len() > BIG_ROWS {
+        return None;
+    }
+    let log: u16 = older.iter().map(line_rows).sum();
+    let need = BIG_CELLS * u16::try_from(rows.len()).unwrap_or(u16::MAX) + 3 + log;
+    (f32::from(need) <= f32::from(area.height) * 0.45).then_some(rows)
+}
+
+/// Rows the speech takes. `eased` counts each older line by how far it has arrived.
+fn speech_rows(lines: &[ShownLine], big: Option<&Vec<String>>, eased: bool) -> f32 {
+    let Some((newest, older)) = lines.split_first() else {
+        return 0.0;
+    };
+    let voice = match big {
+        Some(rows) => f32::from(BIG_CELLS) * rows.len() as f32,
+        None => f32::from(line_rows(newest)),
+    };
+    let log: f32 = older
         .iter()
-        .map(|line| f32::from(line_rows(line)) * line.room)
-        .sum()
+        .map(|line| f32::from(line_rows(line)) * if eased { line.room } else { 1.0 })
+        .sum();
+    let gap = if older.is_empty() { 0.0 } else { 1.0 };
+    voice + 1.0 + gap + log
+}
+
+/// How many letters of each row are typed so far, and where the cursor waits.
+/// The space a wrap dropped between rows counts as a letter.
+fn typed_rows(rows: &[String], typed: usize) -> (Vec<usize>, Option<(usize, usize)>) {
+    let mut left = typed;
+    let mut cursor = None;
+    let shown = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let count = row.chars().count();
+            let shown = left.min(count);
+            if cursor.is_none() && left < count {
+                cursor = Some((index, shown));
+            }
+            left = left.saturating_sub(count + 1);
+            shown
+        })
+        .collect();
+    (shown, cursor)
+}
+
+/// Large type, in the face's own pixels. With the round face it is lit from
+/// above like the head; with the skull, every other pixel row is dim, like its bone.
+#[allow(clippy::too_many_arguments)]
+fn paint_big(
+    buf: &mut Buffer,
+    area: Rect,
+    (left, top, floor): (u16, u16, u16),
+    rows: &[String],
+    typed: usize,
+    ink: Rgb,
+    palette: Palette,
+    face: Face,
+) {
+    use glyphs::{ADVANCE, HEIGHT, LEADING, WIDTH};
+    let width = rows
+        .iter()
+        .map(|row| row.chars().count())
+        .max()
+        .unwrap_or(0)
+        * ADVANCE;
+    let height = rows.len() * LEADING;
+    let mut lit = vec![false; width * height];
+    let (shown, cursor) = typed_rows(rows, typed);
+    for (index, row) in rows.iter().enumerate() {
+        for (column, ch) in row.chars().take(shown[index]).enumerate() {
+            let Some(glyph) = glyphs::glyph(ch) else {
+                continue;
+            };
+            for (j, bits) in glyph.iter().enumerate() {
+                for k in 0..WIDTH {
+                    if bits >> (WIDTH - 1 - k) & 1 == 1 {
+                        lit[(index * LEADING + j) * width + column * ADVANCE + k] = true;
+                    }
+                }
+            }
+        }
+    }
+    // While the words type out, a block waits where the next letter goes.
+    if let Some((index, column)) = cursor {
+        for j in 2..HEIGHT - 2 {
+            for k in 0..WIDTH {
+                let x = column * ADVANCE + k;
+                if x < width {
+                    lit[(index * LEADING + j) * width + x] = true;
+                }
+            }
+        }
+    }
+    let color = |py: usize| match face {
+        Face::Round | Face::Neon => theme::mix(
+            ink,
+            palette.mass,
+            0.22 * (py % LEADING) as f32 / (HEIGHT - 1) as f32,
+        ),
+        Face::Skull if (usize::from(top) * 2 + py) % 2 == 1 => theme::mix(ink, palette.field, 0.5),
+        Face::Skull => ink,
+    };
+    for cy in 0..height.div_ceil(2) {
+        let y = top.saturating_add(u16::try_from(cy).unwrap_or(u16::MAX));
+        if y >= floor {
+            break;
+        }
+        for cx in 0..width {
+            let x = left.saturating_add(u16::try_from(cx).unwrap_or(u16::MAX));
+            if x >= area.x + area.width {
+                break;
+            }
+            // Only the letters are drawn. Around them, the glow shows through.
+            let on = |py: usize| py < height && lit[py * width + cx];
+            if !on(cy * 2) && !on(cy * 2 + 1) {
+                continue;
+            }
+            let pixel = |py: usize, upper: bool| {
+                if on(py) {
+                    color(py)
+                } else {
+                    pixel_at(buf, x, y, upper)
+                }
+            };
+            let (upper, lower) = (pixel(cy * 2, true), pixel(cy * 2 + 1, false));
+            paint_pair(buf, x, y, upper, lower);
+        }
+    }
+}
+
+/// The color already at one half of a cell.
+fn pixel_at(buf: &Buffer, x: u16, y: u16, upper: bool) -> Rgb {
+    let Some(cell) = buf.cell(Position::new(x, y)) else {
+        return (0, 0, 0);
+    };
+    let color = match (cell.symbol(), upper) {
+        ("▀", true) | ("▄", false) | ("█", _) => cell.fg,
+        _ => cell.bg,
+    };
+    rgb_of(color)
+}
+
+/// The newest line in the terminal's own type, when large type will not fit.
+fn paint_small(
+    buf: &mut Buffer,
+    area: Rect,
+    (left, top, floor): (u16, u16, u16),
+    rows: &[String],
+    typed: usize,
+    ink: Rgb,
+    palette: Palette,
+) {
+    let (shown, cursor) = typed_rows(rows, typed);
+    for (index, row) in rows.iter().enumerate() {
+        let y = top.saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
+        if y >= floor {
+            break;
+        }
+        let words: String = row.chars().take(shown[index]).collect();
+        put_str(buf, area, left, y, &words, ink, palette.field);
+        if cursor == Some((index, shown[index])) {
+            put_str(
+                buf,
+                area,
+                left.saturating_add(cols(&words)),
+                y,
+                "▌",
+                ink,
+                palette.field,
+            );
+        }
+    }
 }
 
 struct FaceLayout {
@@ -219,6 +588,12 @@ fn paint_face(
             let scene = if plain { scene.plain() } else { scene };
             paint_pixels(buf, area, scene.bounds(), |x, y| scene.color(x, y));
         }
+        Face::Neon => {
+            let scene =
+                neon::Scene::new(&moment, layout.cx, layout.cy, layout.radius).cells(layout.tall);
+            let scene = if plain { scene.plain() } else { scene };
+            paint_pixels(buf, area, scene.bounds(), |x, y| scene.color(x, y));
+        }
     }
 }
 
@@ -260,54 +635,6 @@ fn paint_pair(buf: &mut Buffer, x: u16, y: u16, top: Rgb, bot: Rgb) {
         (false, false) => ('▀', top, bot),
     };
     put(buf, x, y, ch, fg, bg);
-}
-
-fn paint_messages(buf: &mut Buffer, area: Rect, shown: &Shown, mut y: u16, palette: Palette) {
-    let floor = area.y + area.height.saturating_sub(2);
-    for line in &shown.lines {
-        if line.strength < 0.02 || y >= floor {
-            y = y.saturating_add(line_rows(line));
-            continue;
-        }
-        let ink = theme::mix(palette.ink, palette.field, 1.0 - line.strength);
-        // The age is fainter than its line, and it is not part of the centering.
-        let age_ink = theme::mix(ink, palette.field, 0.45);
-        let age_cols = u16::try_from(UnicodeWidthStr::width(line.age.as_str())).unwrap_or(0);
-        let mut left = line.typed;
-        for (index, row) in line.rows.iter().enumerate() {
-            if y >= floor {
-                break;
-            }
-            // Rows are placed by their full width, so typing never shifts the words.
-            let row_cols = u16::try_from(UnicodeWidthStr::width(row.as_str())).unwrap_or(0);
-            let mut x = area.x + area.width.saturating_sub(row_cols) / 2;
-            let count = row.chars().count();
-            let typed: String = row.chars().take(left).collect();
-            // The space the wrap dropped between rows counts as a letter.
-            left = left.saturating_sub(count + 1);
-            if index == 0 {
-                let tail = age_cols.saturating_add(2);
-                let right = x.saturating_add(row_cols).saturating_add(tail);
-                let limit = area.x + area.width.saturating_sub(1);
-                if right > limit {
-                    x = x.saturating_sub(right - limit);
-                }
-                put_str(buf, area, x, y, &typed, ink, palette.field);
-                put_str(
-                    buf,
-                    area,
-                    x.saturating_add(row_cols).saturating_add(2),
-                    y,
-                    &line.age,
-                    age_ink,
-                    palette.field,
-                );
-            } else {
-                put_str(buf, area, x, y, &typed, ink, palette.field);
-            }
-            y = y.saturating_add(1);
-        }
-    }
 }
 
 /// Alert: red rises in from the edges and holds. The middle of the screen stays black.
@@ -574,78 +901,104 @@ mod tests {
     }
 
     #[test]
-    fn a_line_is_centered_under_the_face_with_its_age_on_the_right() {
+    fn the_newest_line_is_said_in_large_type_under_the_face() {
         let mut app = App::new(false);
         app.say("beta is the word").unwrap();
-        let opening = text_of(&frame(&app));
-        assert!(!opening.contains("beta"), "the line eases in\n{opening}");
+        assert_eq!(voice(&frame(&app), &app), "", "the line eases in");
 
-        // A breath, then the words type out at the pace the mouth says them.
+        // A breath, then the words type out at the pace the mouth says them,
+        // with a block where the next letter goes.
         app.advance(20);
-        let typing = text_of(&frame(&app));
-        assert!(typing.contains("be"), "{typing}");
-        assert!(!typing.contains("beta is"), "{typing}");
+        let typing = voice(&frame(&app), &app);
+        assert!(typing.starts_with("be"), "{typing}");
+        assert!(
+            typing.ends_with('█') && !typing.contains("beta"),
+            "{typing}"
+        );
+
         app.advance(60);
         let buf = frame(&app);
-        let y = row_with(&buf, "beta is the word");
-        assert!(
-            y < buf.area.height - 3,
-            "the line sits above the bottom edge, at row {y}"
-        );
-        let row = row_text(&buf, y);
-        let start = row.find("beta is the word").unwrap();
-        let width = u16::try_from("beta is the word".len()).unwrap();
         assert_eq!(
-            start,
-            usize::from((buf.area.width - width) / 2),
-            "the words are centered\n{row}"
+            voice(&buf, &app),
+            "beta is the word",
+            "said, and the block gone"
         );
-        let age_at = row.find("1s").unwrap();
+        let (left, top, width) = column(&buf, &app);
+        let middle = left + width / 2;
         assert!(
-            age_at > start + "beta is the word".len(),
-            "the age sits to the right\n{row}"
+            middle.abs_diff(buf.area.width / 2) <= 1,
+            "centered under the face"
         );
+        assert!(
+            top < buf.area.height - 8,
+            "above the bottom edge, at row {top}"
+        );
+        // Under it, in the terminal's type: how long ago, at the same left edge.
+        let meta = row_text(&buf, meta_row(&buf, &app));
+        assert_eq!(meta.find("1s"), Some(usize::from(left)), "{meta}");
         assert!(
             has_color(&buf, FALLBACK.ink),
             "the head is the theme foreground"
         );
+    }
 
-        app.advance(63);
-        let aged = row_text(&frame(&app), row_with(&frame(&app), "beta is the word"));
-        assert!(aged.contains("2s"), "{aged}");
-
+    #[test]
+    fn older_lines_step_down_into_a_quiet_log_with_their_ages_in_the_margin() {
+        let mut app = App::new(false);
+        app.say("beta is the word").unwrap();
+        app.advance(143);
         app.say("gamma takes over").unwrap();
         app.advance(80);
         let buf = frame(&app);
-        let gamma = row_with(&buf, "gamma takes over");
+        assert_eq!(voice(&buf, &app), "gamma takes over");
+        let (left, top, _) = column(&buf, &app);
         let beta = row_with(&buf, "beta is the word");
-        assert!(gamma < beta, "the newest line is the higher one");
-        let gamma_fg = buf[Position::new(
-            u16::try_from(row_text(&buf, gamma).find('g').unwrap()).unwrap(),
-            gamma,
-        )]
-        .fg;
-        let beta_fg = buf[Position::new(
-            u16::try_from(row_text(&buf, beta).find('b').unwrap()).unwrap(),
-            beta,
-        )]
-        .fg;
-        assert_ne!(gamma_fg, beta_fg, "the older line is quieter");
+        assert!(top < beta, "the log sits under the newest line");
+        assert!(meta_row(&buf, &app) < beta);
+        let row = row_text(&buf, beta);
+        assert_eq!(
+            row.find("beta"),
+            Some(usize::from(left)),
+            "one left edge\n{row}"
+        );
+        let age = row.find("3s").expect("its age");
+        assert!(
+            age < usize::from(left),
+            "the age hangs in the margin\n{row}"
+        );
+        let quiet = buf[Position::new(left, beta)].fg;
+        assert_ne!(
+            quiet,
+            color_of(FALLBACK.ink),
+            "the log is quieter than the voice"
+        );
 
         app.advance(56_052);
         let buf = frame(&app);
         let beta = row_with(&buf, "beta is the word");
-        let fading = buf[Position::new(
-            u16::try_from(row_text(&buf, beta).find('b').unwrap()).unwrap(),
-            beta,
-        )]
-        .fg;
-        assert_ne!(fading, color_of(FALLBACK.ink));
+        let fading = buf[Position::new(left, beta)].fg;
+        assert_ne!(fading, quiet, "at 15 minutes it fades");
         assert_ne!(fading, color_of(FALLBACK.field));
         app.advance(63);
-        let left = text_of(&frame(&app));
-        assert!(!left.contains("beta"), "{left}");
-        assert!(left.contains("gamma"), "{left}");
+        let buf = frame(&app);
+        assert!(!text_of(&buf).contains("beta"), "{}", text_of(&buf));
+        assert_eq!(voice(&buf, &app), "gamma takes over");
+    }
+
+    #[test]
+    fn a_line_the_large_type_cannot_hold_is_set_in_the_terminal_type() {
+        for text in [
+            "the build is finished and every one of the four hundred and twelve tests \
+             passed on the first try, which has not happened since the spring",
+            "shipped ✓",
+        ] {
+            let mut app = App::new(false);
+            app.say(text).unwrap();
+            app.advance(400);
+            let buf = frame(&app);
+            let first = text.split(' ').take(2).collect::<Vec<_>>().join(" ");
+            assert!(text_of(&buf).contains(&first), "{}", text_of(&buf));
+        }
     }
 
     #[test]
@@ -672,7 +1025,7 @@ mod tests {
         }
         let text = text_of(&calm);
         assert!(text.contains("████"), "the head is solid\n{text}");
-        assert!(text.contains("the build is finished"), "{text}");
+        assert_eq!(voice(&calm, &app_said()), "the build is finished");
         assert_eq!(alert[Position::new(0, 0)].bg, color_of(RED));
         assert_eq!(alert[Position::new(14, 20)].bg, color_of(BLACK));
     }
@@ -789,12 +1142,100 @@ mod tests {
             priority: false,
         });
         assert_eq!(said["from"], "codex");
-        let row = row_text(&frame(&app), y);
+        app.advance(200);
+        let buf = frame(&app);
+        let corner = row_text(&buf, y);
         assert!(
-            row.contains("codex"),
-            "the line's source replaces the mood's\n{row}"
+            !corner.contains("claude"),
+            "a line names its own speaker\n{corner}"
         );
-        assert!(!row.contains("claude"), "{row}");
+        let (left, _, _) = column(&buf, &app);
+        let meta = row_text(&buf, meta_row(&buf, &app));
+        assert_eq!(meta.find("codex"), Some(usize::from(left)), "{meta}");
+    }
+
+    /// The console test's app: the same line, said and settled.
+    fn app_said() -> App {
+        let mut app = App::new(false);
+        app.say("the build is finished").unwrap();
+        app.advance(200);
+        app
+    }
+
+    /// Where the speech sits: its left edge, its top row, and its width.
+    fn column(buf: &Buffer, app: &App) -> (u16, u16, u16) {
+        let (left, top, width, _) = speech_at(buf, app);
+        (left, top, width)
+    }
+
+    /// The row the speaker and age sit on, under the newest line.
+    fn meta_row(buf: &Buffer, app: &App) -> u16 {
+        speech_at(buf, app).3
+    }
+
+    fn speech_at(buf: &Buffer, app: &App) -> (u16, u16, u16, u16) {
+        let area = buf.area;
+        let measure = speech::MEASURE
+            .min(usize::from(area.width.saturating_sub(8)))
+            .max(1);
+        let shown = app.shown(measure).expect("a line is up");
+        let speech = Speech::plan(&shown.lines, area);
+        let layout = face_layout(area, speech.room, speech.rows, 1.0);
+        let voice = speech.big.as_ref().map_or_else(
+            || line_rows(&shown.lines[0]),
+            |rows| BIG_CELLS * u16::try_from(rows.len()).unwrap(),
+        );
+        let top = layout.speech_y;
+        (speech.left(area), top, speech.width, top + voice)
+    }
+
+    /// The newest line read back off the screen, letter by letter, against the
+    /// font. A cursor block reads as `█`. Empty while nothing is drawn yet.
+    fn voice(buf: &Buffer, app: &App) -> String {
+        let area = buf.area;
+        let measure = speech::MEASURE
+            .min(usize::from(area.width.saturating_sub(8)))
+            .max(1);
+        let shown = app.shown(measure).expect("a line is up");
+        let speech = Speech::plan(&shown.lines, area);
+        let rows = speech
+            .big
+            .clone()
+            .expect("the newest line is in large type");
+        let (left, top, _) = column(buf, app);
+        // The letters are lit. The glow around them is far darker.
+        let lit = |x: usize, py: usize| -> bool {
+            let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(py / 2)) else {
+                return false;
+            };
+            brightness(pixel_at(buf, x, y, py.is_multiple_of(2))) > 90.0
+        };
+        let known: Vec<char> = (' '..='~')
+            .chain("àâäáéèêëîïíìôöóòùûüúÿñç…—«»".chars())
+            .collect();
+        let mut out = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let mut line = String::new();
+            for column in 0..row.chars().count() {
+                let mut bits = [0u8; glyphs::HEIGHT];
+                for (j, rowbits) in bits.iter_mut().enumerate() {
+                    for k in 0..glyphs::WIDTH {
+                        let x = usize::from(left) + column * glyphs::ADVANCE + k;
+                        let py = usize::from(top) * 2 + index * glyphs::LEADING + j;
+                        *rowbits = *rowbits << 1 | u8::from(lit(x, py));
+                    }
+                }
+                let ch = known
+                    .iter()
+                    .copied()
+                    .find(|ch| glyphs::glyph(*ch) == Some(bits))
+                    .unwrap_or('█');
+                line.push(ch);
+            }
+            out.push(line.trim_end().to_string());
+        }
+        out.retain(|line| !line.is_empty());
+        out.join(" ")
     }
 
     fn row_with(buf: &Buffer, needle: &str) -> u16 {

@@ -80,6 +80,8 @@ pub struct ShownLine {
     pub strength: f32,
     /// Characters typed so far, counted across `rows`.
     pub typed: usize,
+    /// Who said it, if they gave a name.
+    pub from: Option<String>,
     /// How much room the line takes, from 0 while it arrives to 1, and back to 0 as it leaves.
     pub room: f32,
 }
@@ -280,6 +282,7 @@ impl App {
                     age: age_label(message.age_ms),
                     strength: strength(message, place),
                     typed: typed(message),
+                    from: message.from.clone(),
                     room: room(message),
                 }
             })

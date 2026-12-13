@@ -6,6 +6,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/uxeric/grok-bot-expressions/HEAD/install.sh | bash
 #   curl -fsSL .../install.sh | bash -s -- --kiosk
 #   curl -fsSL .../install.sh | bash -s -- --kiosk --skull   # the kiosk shows the skull
+#   curl -fsSL .../install.sh | bash -s -- --kiosk --neon    # the kiosk shows the neon sign
 #   ./install.sh --force         # rebuild even when the installed expressions is up to date
 #   ./install.sh --uninstall     # removes expressions and gives tty2 back
 #
@@ -32,7 +33,7 @@ STAMP="$DATA_DIR/installed-rev"
 UNIT="/etc/systemd/system/grok-bot-expressions.service"
 FORCE=0
 KIOSK=0
-SKULL=0
+FACE=
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
     ICE=$'\e[38;2;221;247;255m' MASS=$'\e[38;2;45;52;80m' DIM=$'\e[38;2;106;110;149m'
@@ -176,7 +177,7 @@ source_rev() {
 
 write_unit() {
     local cage_bin="$1" foot_bin="$2" face_flag=""
-    [[ "$SKULL" == 1 ]] && face_flag=" --skull"
+    [[ -n "$FACE" ]] && face_flag=" --$FACE"
     sudo tee "$UNIT" > /dev/null <<EOF
 [Unit]
 Description=Grok Bot Expressions
@@ -339,15 +340,18 @@ main() {
             --uninstall) mode=uninstall ;;
             --force) FORCE=1 ;;
             --kiosk) KIOSK=1 ;;
-            --skull) SKULL=1 ;;
+            --skull | --neon)
+                [[ -z "$FACE" || "$FACE" == "${arg#--}" ]] || die "--skull and --neon are two faces; pick one."
+                FACE="${arg#--}"
+                ;;
             -h | --help)
-                sed -n '2,17p' "${BASH_SOURCE[0]:-/dev/null}" 2> /dev/null | sed 's/^# \{0,1\}//'
+                sed -n '2,18p' "${BASH_SOURCE[0]:-/dev/null}" 2> /dev/null | sed 's/^# \{0,1\}//'
                 exit 0
                 ;;
             *) die "unknown option: $arg (try --help)" ;;
         esac
     done
-    [[ "$SKULL" == 0 || "$KIOSK" == 1 ]] || die "--skull picks the kiosk's face, so it goes with --kiosk. In a terminal, run expressions --skull."
+    [[ -z "$FACE" || "$KIOSK" == 1 ]] || die "--$FACE picks the kiosk's face, so it goes with --kiosk. In a terminal, run expressions --$FACE."
     if [[ "$mode" == uninstall ]]; then
         uninstall_expressions
     else

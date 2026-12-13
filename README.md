@@ -58,6 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/uxeric/grok-bot-expressions/HEAD/in
 expressions                          # the face, in this terminal
 expressions --kiosk                  # the same, ignoring the keyboard
 expressions --skull                  # the skull instead of the round face
+expressions --neon                   # a neon sign instead of the round face
 expressions --listen 100.1.2.3:7878  # also open a TCP port; set EXPRESSIONS_TOKEN
 expressions emote thinking           # set the mood
 expressions say the build is finished
@@ -71,7 +72,7 @@ expressions --list                   # the mood names
 expressions --update                 # install the latest build and restart the face
 ```
 
-`emote` and `say` take `--from <name>` and `--for <seconds>`. The name is a small label in the corner. A line stays for 15 minutes, centered under the face, with how long ago it was sent at its right. Up to 5 lines from that window are shown. The newest sits nearest the face. At 15 minutes that line fades, and the ones below it move up. The line types out at a speaking pace while the mouth says it, so a short line is said in about a second. The mouth stops after 6 seconds at most, and a long line types faster to fit. `--for 3` makes that 3, and `--for` past 6 is refused. On `emote`, `--for 30` returns the mood to idle after 30 seconds.
+`emote` and `say` take `--from <name>` and `--for <seconds>`. On `emote` the name is a small label in the corner. On `say` it sits under the line, next to how long ago it was sent. A line stays for 15 minutes. Up to 5 lines from that window are shown. The newest sits nearest the face. At 15 minutes that line fades, and the ones below it move up. The line types out at a speaking pace while the mouth says it, so a short line is said in about a second. The mouth stops after 6 seconds at most, and a long line types faster to fit. `--for 3` makes that 3, and `--for` past 6 is refused. On `emote`, `--for 30` returns the mood to idle after 30 seconds.
 
 Each `say` is kept. The face remembers the last 10, and a line that was not on screen takes a place when one leaves. `clear` takes them down. `clear --from <name>` takes down that speaker and leaves the rest. Anything past 240 characters is refused, so the bot rewrites it.
 
@@ -81,7 +82,7 @@ On the kiosk, an hour with no new line turns the panels off. The next `say` turn
 
 `status --json` is one object: `mood`, `speech`, `from`, `mood_from`, `version`, `update`, `uptime_ms`, `since_ms`, and `waiting`. `update` is null once `installed-rev` no longer matches the commit status first reported. `ping` answers `{"ok":true,"version":"…"}`.
 
-With nothing to say, the face sits a little above center. Lines are centered under the chin. The newest is closest to the mouth, and a faint age sits to its right.
+With nothing to say, the face sits a little above center. The newest line is said in large type built from the same pixels as the face, so it reads from across a room, with the speaker and its age under it in the terminal's own type. A line too long for three rows of large type, or with a letter the font lacks, such as an emoji, stays in the terminal's type. The lines before it step down into a quiet list, their ages hanging to the left, all on one left edge. With the skull, the large type has the skull's scanlines.
 
 ## Moods
 
@@ -106,7 +107,7 @@ When a line arrives, the face makes room for it, glances down at it, takes a bre
 ### The skull
 
 <p align="center">
-<img src="assets/readme/skull.gif" width="480" alt="A red skull drawn in scanlines, with burning eyes and a third ember in its forehead. Light drips down from them, and two dark bands cut through it. It laughs, says: the build is finished, then glares.">
+<img src="assets/readme/skull.gif" width="640" alt="A red skull drawn in scanlines, with burning eyes and a third ember in its forehead. Light drips down from them, and two dark bands cut through it. It laughs, says: the build is finished, then glares.">
 </p>
 
 `expressions --skull` draws a skull instead of the round face: bone in red scanlines, two burning eyes and a third in the forehead, light dripping from them, and two dark bands down the picture that drift and jump. A change of mood tears the picture for a moment. It keeps its own reds whatever the theme. For the kiosk, add `--skull` to the install line with `--kiosk`.
@@ -126,6 +127,28 @@ It takes the same moods, read darker:
 | `asleep` | Embers down to coals, the bone dim, the jaw slack |
 
 When it speaks, the jaw works with the letters.
+
+### The neon sign
+
+<p align="center">
+<img src="assets/readme/neon.gif" width="640" alt="A face bent from neon tubes on a brick wall at night: a pink outline with a bulb on top, blue eyes and mouth. Lights run around the outline while it works, it flashes twice and grins, says: the build is finished, then frets with a wavy mouth.">
+</p>
+
+`expressions --neon` hangs a neon sign of the face on a brick wall at night: a pink tube for the outline, blue tubes for the eyes and mouth, and the light they throw on the bricks around them. A sign does not move, so a change of mood switches tubes off and the new ones stutter on as the gas catches. A blink is the eyes switched off for a moment, and now and then a stretch of the outline fails and comes back. It keeps its own colors whatever the theme. For the kiosk, add `--neon` to the install line with `--kiosk`.
+
+| Mood | The sign |
+|---|---|
+| `idle` | Dot eyes and a smile, the outline failing now and then |
+| `attentive` | Ring eyes, the whole sign a little brighter, the bulb on |
+| `thinking` | Eyes up to one side, a flat mouth, bubbles lighting one after another off the top |
+| `working` | Lights run around the outline like a marquee, and the eyes scan down |
+| `pleased` | The sign flashes twice, then arched eyes, a grin, and a blush on each cheek |
+| `surprised` | Overdriven: ring eyes, a round mouth, the sign rattling on its hooks |
+| `concerned` | Worried brows, small eyes, a wavy mouth, the current buzzing |
+| `alert` | Every tube red, angry brows, a zigzag mouth, the bulb flashing |
+| `asleep` | The outline at a third, the eyes shut, the bulb off |
+
+When it speaks, two lips part around the vowels. On the bare Linux console it draws the tubes alone: the outline in red, the features in white.
 
 ## MCP
 
@@ -242,7 +265,9 @@ cargo test
 | `src/state.rs` | The mood, the lines, the clocks |
 | `src/face.rs` | The head, the eyes, the mouth, as smooth shapes. Each mood's pose and motion |
 | `src/skull.rs` | The skull: scanline bone, embers, drips, the glitch. Each mood, read darker |
+| `src/neon.rs` | The neon sign: tubes, the light on the bricks, tubes switching with each mood |
 | `src/ui.rs` | Field, face, typed lines, alert rim |
+| `src/glyphs.rs` | The 5 by 9 pixel font for the newest line, with French accents |
 | `src/speech.rs` | The 240 character limit and the wrap |
 | `src/theme.rs` | Foreground and muted from the Omarchy theme. Alert red is fixed |
 | `src/ipc.rs` | The unix socket, and the TCP port |
