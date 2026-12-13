@@ -628,7 +628,7 @@ pub fn alert_rise(mood: Mood, mood_age: u64) -> f32 {
 
 /// An arc of radius `r` around `(0, 0)`, opening downward in these coordinates,
 /// `half` radians to each side of straight up, `thick` from its center line.
-fn arc(x: f32, y: f32, half: f32, r: f32, thick: f32) -> f32 {
+pub(crate) fn arc(x: f32, y: f32, half: f32, r: f32, thick: f32) -> f32 {
     let (s, c) = half.sin_cos();
     // Straight up is -y on screen. Flip so the arc's middle sits above its center.
     let (x, y) = (x.abs(), -y);
@@ -640,7 +640,7 @@ fn arc(x: f32, y: f32, half: f32, r: f32, thick: f32) -> f32 {
     d - thick
 }
 
-fn ellipse(x: f32, y: f32, rx: f32, ry: f32) -> f32 {
+pub(crate) fn ellipse(x: f32, y: f32, rx: f32, ry: f32) -> f32 {
     let k0 = length(x / rx, y / ry);
     let k1 = length(x / (rx * rx), y / (ry * ry));
     if k1 < 1e-6 {
@@ -649,25 +649,25 @@ fn ellipse(x: f32, y: f32, rx: f32, ry: f32) -> f32 {
     k0 * (k0 - 1.0) / k1
 }
 
-fn length(x: f32, y: f32) -> f32 {
+pub(crate) fn length(x: f32, y: f32) -> f32 {
     (x * x + y * y).sqrt()
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn smooth(t: f32) -> f32 {
+pub(crate) fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     smooth((x - edge0) / (edge1 - edge0))
 }
 
 /// Rises from 0 at `a` to 1 at `b`, holds to `c`, and is back at 0 by `d`.
-fn bump(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
+pub(crate) fn bump(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
     if x <= a || x >= d {
         0.0
     } else if x < b {
@@ -680,13 +680,13 @@ fn bump(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
 }
 
 /// Settles at 1, past it once, over about `frames`.
-fn spring(age: f32, frames: f32, overshoot: f32) -> f32 {
+pub(crate) fn spring(age: f32, frames: f32, overshoot: f32) -> f32 {
     let t = age / frames;
     1.0 - (-t * 2.2).exp() * (t * PI * 1.1).cos() * (1.0 - overshoot) - (-t * 2.2).exp() * overshoot
 }
 
 /// One hop, up and back down, over `frames`.
-fn hop(age: f32, frames: f32) -> f32 {
+pub(crate) fn hop(age: f32, frames: f32) -> f32 {
     if age >= frames {
         0.0
     } else {
@@ -695,7 +695,7 @@ fn hop(age: f32, frames: f32) -> f32 {
 }
 
 /// A number in [0, 1) for each slot.
-fn hash(n: u64) -> f32 {
+pub(crate) fn hash(n: u64) -> f32 {
     let mut x = n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x ^= x >> 29;
     x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -703,7 +703,7 @@ fn hash(n: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-fn side(slot: u64) -> f32 {
+pub(crate) fn side(slot: u64) -> f32 {
     if hash(slot.wrapping_add(77)) < 0.5 {
         -1.0
     } else {
@@ -727,7 +727,7 @@ fn blink_shape(frame: f32) -> f32 {
 }
 
 /// A blink every few seconds at no fixed beat, sometimes two together.
-fn blink(tick: u64) -> f32 {
+pub(crate) fn blink(tick: u64) -> f32 {
     const SLOT: u64 = 230;
     let slot = tick / SLOT;
     let within = (tick % SLOT) as f32;
@@ -740,7 +740,7 @@ fn blink(tick: u64) -> f32 {
 }
 
 /// Small looks around the room. Often straight ahead.
-fn wander(tick: u64) -> (f32, f32) {
+pub(crate) fn wander(tick: u64) -> (f32, f32) {
     const SLOT: u64 = 150;
     let slot = tick / SLOT;
     let target = |slot: u64| {

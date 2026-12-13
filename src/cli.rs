@@ -10,6 +10,8 @@ pub enum Command {
     Show {
         kiosk: bool,
         listen: Option<String>,
+        /// The skull instead of the round face.
+        skull: bool,
     },
     Emote {
         mood: String,
@@ -44,6 +46,7 @@ expressions: a face for Grok Bot
 Usage:
   expressions                       the face, in this terminal
   expressions --kiosk               the face, ignoring the keyboard
+  expressions --skull               the skull instead of the round face
   expressions --listen ADDR         also accept TCP on ADDR (needs EXPRESSIONS_TOKEN)
   expressions emote <mood>          set the mood
   expressions say <text>            put up one line, at most 240 characters
@@ -105,6 +108,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         None => Ok(Command::Show {
             kiosk: false,
             listen: None,
+            skull: false,
         }),
         Some("--help" | "-h") if args.len() == 1 => Ok(Command::Help),
         Some("--version" | "-V") if args.len() == 1 => Ok(Command::Version),
@@ -113,7 +117,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("mcp") if args.len() == 1 => Ok(Command::Mcp),
         Some("ping") if args.len() == 1 => Ok(Command::Ping),
         Some("quit") if args.len() == 1 => Ok(Command::Quit),
-        Some("--kiosk" | "--listen") => parse_show(args),
+        Some("--kiosk" | "--listen" | "--skull") => parse_show(args),
         Some(flag) if flag.starts_with("--listen=") => parse_show(args),
         Some("clear") => parse_clear(&args[1..]),
         Some("status") => parse_status(&args[1..]),
@@ -131,18 +135,24 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 fn parse_show(args: &[String]) -> Result<Command, String> {
     let mut kiosk = false;
     let mut listen = None;
+    let mut skull = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let (name, inline) = split_opt(arg);
         match name {
             "--kiosk" if inline.is_none() => kiosk = true,
+            "--skull" if inline.is_none() => skull = true,
             "--listen" => listen = Some(take_value("listen needs an address", inline, &mut rest)?),
             _ => {
                 return Err(format!("unknown option `{arg}` (try expressions --help)"));
             }
         }
     }
-    Ok(Command::Show { kiosk, listen })
+    Ok(Command::Show {
+        kiosk,
+        listen,
+        skull,
+    })
 }
 
 fn parse_emote(args: &[String]) -> Result<Command, String> {
@@ -298,21 +308,32 @@ mod tests {
             parse(&args(&[])).unwrap(),
             Command::Show {
                 kiosk: false,
-                listen: None
+                listen: None,
+                skull: false
             }
         );
         assert_eq!(
             parse(&args(&["--kiosk"])).unwrap(),
             Command::Show {
                 kiosk: true,
-                listen: None
+                listen: None,
+                skull: false
+            }
+        );
+        assert_eq!(
+            parse(&args(&["--skull", "--kiosk"])).unwrap(),
+            Command::Show {
+                kiosk: true,
+                listen: None,
+                skull: true
             }
         );
         assert_eq!(
             parse(&args(&["--listen", "100.1.2.3:7878", "--kiosk"])).unwrap(),
             Command::Show {
                 kiosk: true,
-                listen: Some("100.1.2.3:7878".into())
+                listen: Some("100.1.2.3:7878".into()),
+                skull: false
             }
         );
         assert_eq!(

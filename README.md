@@ -57,6 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/uxeric/grok-bot-expressions/HEAD/in
 ```sh
 expressions                          # the face, in this terminal
 expressions --kiosk                  # the same, ignoring the keyboard
+expressions --skull                  # the skull instead of the round face
 expressions --listen 100.1.2.3:7878  # also open a TCP port; set EXPRESSIONS_TOKEN
 expressions emote thinking           # set the mood
 expressions say the build is finished
@@ -101,6 +102,30 @@ Moods ease into each other over about a fifth of a second, and most changes are 
 When a line arrives, the face makes room for it, glances down at it, takes a breath, and says it. The mouth follows the letters: open on vowels, round on o and u, closed on m, b, and p. The line stays. The mood stays what you set.
 
 `alert` uses a deep red of its own. The theme's red token is left alone.
+
+### The skull
+
+<p align="center">
+<img src="assets/readme/skull.gif" width="480" alt="A red skull drawn in scanlines, with burning eyes and a third ember in its forehead. Light drips down from them, and two dark bands cut through it. It laughs, says: the build is finished, then glares.">
+</p>
+
+`expressions --skull` draws a skull instead of the round face: bone in red scanlines, two burning eyes and a third in the forehead, light dripping from them, and two dark bands down the picture that drift and jump. A change of mood tears the picture for a moment. It keeps its own reds whatever the theme. For the kiosk, add `--skull` to the install line with `--kiosk`.
+
+It takes the same moods, read darker:
+
+| Mood | The skull |
+|---|---|
+| `idle` | The eyes smoulder |
+| `attentive` | The eyes shrink to points and burn hotter, and it leans in |
+| `thinking` | Eyes narrowed and off to one side, the third eye pulsing |
+| `working` | The scanlines run like data going by, and the eyes scan and flicker |
+| `pleased` | An evil laugh: the jaw chatters, the eyes bend into arches, then a smirk and a chuckle now and then |
+| `surprised` | The signal tears, the eyes flare, the jaw drops |
+| `concerned` | A glare: brows down, jaw shut, the head low and trembling |
+| `alert` | Rage: white-hot eyes, shaking, a snarl, the signal breaking up |
+| `asleep` | Embers down to coals, the bone dim, the jaw slack |
+
+When it speaks, the jaw works with the letters.
 
 ## MCP
 
@@ -216,6 +241,7 @@ cargo test
 | `src/cli.rs` | Arguments and `--help` |
 | `src/state.rs` | The mood, the lines, the clocks |
 | `src/face.rs` | The head, the eyes, the mouth, as smooth shapes. Each mood's pose and motion |
+| `src/skull.rs` | The skull: scanline bone, embers, drips, the glitch. Each mood, read darker |
 | `src/ui.rs` | Field, face, typed lines, alert rim |
 | `src/speech.rs` | The 240 character limit and the wrap |
 | `src/theme.rs` | Foreground and muted from the Omarchy theme. Alert red is fixed |

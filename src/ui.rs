@@ -7,6 +7,7 @@ use ratatui::style::Color;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::face;
+use crate::skull;
 use crate::speech;
 use crate::state::{App, Shown, ShownLine};
 use crate::theme::{self, Palette, Rgb};
@@ -36,12 +37,21 @@ impl Colors {
     }
 }
 
-/// What the terminal can show, and the shape of its cells.
+/// Which face to draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    Round,
+    /// Red scanline bone, three embers, and a glitch. `--skull`.
+    Skull,
+}
+
+/// What the terminal can show, the shape of its cells, and which face.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Display {
     pub colors: Colors,
     /// A half-block pixel's height over its width. 1 when a cell is twice as tall as wide.
     pub tall: f32,
+    pub face: Face,
 }
 
 impl Default for Display {
@@ -49,6 +59,7 @@ impl Default for Display {
         Self {
             colors: Colors::True,
             tall: 1.0,
+            face: Face::Round,
         }
     }
 }
@@ -56,9 +67,10 @@ impl Default for Display {
 impl Display {
     /// Asks the terminal now, so a font change is followed on the next frame.
     #[must_use]
-    pub fn detect() -> Self {
+    pub fn detect(face: Face) -> Self {
         let size = ratatui::crossterm::terminal::window_size().ok();
         Self {
+            face,
             colors: Colors::detect(),
             tall: size.map_or(1.0, |size| {
                 cell_tall(size.columns, size.rows, size.width, size.height)
@@ -85,6 +97,11 @@ pub fn render(frame: &mut Frame, app: &App, palette: Palette, display: Display) 
 
 pub fn paint(buf: &mut Buffer, area: Rect, app: &App, palette: Palette, display: Display) {
     let colors = display.colors;
+    // The skull keeps its own reds, whatever the theme.
+    let palette = match display.face {
+        Face::Round => palette,
+        Face::Skull => skull::PALETTE,
+    };
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -97,7 +114,7 @@ pub fn paint(buf: &mut Buffer, area: Rect, app: &App, palette: Palette, display:
     let room = shown.as_ref().map_or(0.0, stack_room);
     let rows = shown.as_ref().map_or(0, stack_rows);
     let layout = face_layout(area, room, rows, display.tall);
-    paint_face(buf, area, app, palette, colors, &layout);
+    paint_face(buf, area, app, palette, display, &layout);
     if let Some(shown) = shown.as_ref() {
         paint_messages(buf, area, shown, layout.speech_y, palette);
     }
@@ -184,16 +201,34 @@ fn paint_face(
     area: Rect,
     app: &App,
     palette: Palette,
-    colors: Colors,
+    display: Display,
     layout: &FaceLayout,
 ) {
-    let scene = face::Scene::new(&app.moment(), palette, layout.cx, layout.cy, layout.radius)
-        .cells(layout.tall);
-    let scene = match colors {
-        Colors::True => scene,
-        Colors::Console => scene.plain(),
-    };
-    let (x0, y0, x1, y1) = scene.bounds();
+    let moment = app.moment();
+    let plain = display.colors == Colors::Console;
+    match display.face {
+        Face::Round => {
+            let scene = face::Scene::new(&moment, palette, layout.cx, layout.cy, layout.radius)
+                .cells(layout.tall);
+            let scene = if plain { scene.plain() } else { scene };
+            paint_pixels(buf, area, scene.bounds(), |x, y| scene.color(x, y));
+        }
+        Face::Skull => {
+            let scene =
+                skull::Scene::new(&moment, layout.cx, layout.cy, layout.radius).cells(layout.tall);
+            let scene = if plain { scene.plain() } else { scene };
+            paint_pixels(buf, area, scene.bounds(), |x, y| scene.color(x, y));
+        }
+    }
+}
+
+/// Two pixels a cell, over the square `bounds` and inside `area`.
+fn paint_pixels(
+    buf: &mut Buffer,
+    area: Rect,
+    (x0, y0, x1, y1): (i32, i32, i32, i32),
+    color: impl Fn(i32, i32) -> Rgb,
+) {
     let x0 = x0.max(i32::from(area.x));
     let x1 = x1.min(i32::from(area.x) + i32::from(area.width));
     let cell_y0 = y0.div_euclid(2).max(i32::from(area.y));
@@ -202,8 +237,8 @@ fn paint_face(
         .min(i32::from(area.y) + i32::from(area.height));
     for cy in cell_y0..cell_y1 {
         for cx in x0..x1 {
-            let top = scene.color(cx, cy * 2);
-            let bot = scene.color(cx, cy * 2 + 1);
+            let top = color(cx, cy * 2);
+            let bot = color(cx, cy * 2 + 1);
             paint_pair(
                 buf,
                 u16::try_from(cx).unwrap_or(0),
@@ -503,6 +538,7 @@ mod tests {
         let console = Display {
             colors: Colors::Console,
             tall: 1.0,
+            face: Face::Round,
         };
         paint(&mut buf, area, app, FALLBACK, console);
         buf
@@ -655,6 +691,7 @@ mod tests {
             let display = Display {
                 colors: Colors::True,
                 tall,
+                face: Face::Round,
             };
             paint(&mut buf, area, &app, FALLBACK, display);
             // The head, shaded or not. The glow around it is far darker.

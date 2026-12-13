@@ -5,6 +5,7 @@
 #   ./install.sh                 # from a checkout: builds that checkout
 #   curl -fsSL https://raw.githubusercontent.com/uxeric/grok-bot-expressions/HEAD/install.sh | bash
 #   curl -fsSL .../install.sh | bash -s -- --kiosk
+#   curl -fsSL .../install.sh | bash -s -- --kiosk --skull   # the kiosk shows the skull
 #   ./install.sh --force         # rebuild even when the installed expressions is up to date
 #   ./install.sh --uninstall     # removes expressions and gives tty2 back
 #
@@ -31,6 +32,7 @@ STAMP="$DATA_DIR/installed-rev"
 UNIT="/etc/systemd/system/grok-bot-expressions.service"
 FORCE=0
 KIOSK=0
+SKULL=0
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
     ICE=$'\e[38;2;221;247;255m' MASS=$'\e[38;2;45;52;80m' DIM=$'\e[38;2;106;110;149m'
@@ -173,7 +175,8 @@ source_rev() {
 }
 
 write_unit() {
-    local cage_bin="$1" foot_bin="$2"
+    local cage_bin="$1" foot_bin="$2" face_flag=""
+    [[ "$SKULL" == 1 ]] && face_flag=" --skull"
     sudo tee "$UNIT" > /dev/null <<EOF
 [Unit]
 Description=Grok Bot Expressions
@@ -196,7 +199,7 @@ Environment=HOME=${OWNER_HOME}
 Environment=XDG_RUNTIME_DIR=/run/user/${OWNER_UID}
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WorkingDirectory=${OWNER_HOME}
-ExecStart=${cage_bin} -s -d -- ${foot_bin} -F ${BIN_DIR}/expressions --kiosk
+ExecStart=${cage_bin} -s -d -- ${foot_bin} -F ${BIN_DIR}/expressions --kiosk${face_flag}
 Restart=always
 RestartSec=2
 
@@ -336,13 +339,15 @@ main() {
             --uninstall) mode=uninstall ;;
             --force) FORCE=1 ;;
             --kiosk) KIOSK=1 ;;
+            --skull) SKULL=1 ;;
             -h | --help)
-                sed -n '2,16p' "${BASH_SOURCE[0]:-/dev/null}" 2> /dev/null | sed 's/^# \{0,1\}//'
+                sed -n '2,17p' "${BASH_SOURCE[0]:-/dev/null}" 2> /dev/null | sed 's/^# \{0,1\}//'
                 exit 0
                 ;;
             *) die "unknown option: $arg (try --help)" ;;
         esac
     done
+    [[ "$SKULL" == 0 || "$KIOSK" == 1 ]] || die "--skull picks the kiosk's face, so it goes with --kiosk. In a terminal, run expressions --skull."
     if [[ "$mode" == uninstall ]]; then
         uninstall_expressions
     else

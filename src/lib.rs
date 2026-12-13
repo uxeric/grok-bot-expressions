@@ -8,6 +8,7 @@ pub mod mcp;
 pub mod mood;
 pub mod protocol;
 pub mod screen;
+pub mod skull;
 pub mod speech;
 pub mod state;
 pub mod theme;

@@ -51,7 +51,11 @@ fn main() -> ExitCode {
             }
         },
         Ok(Command::Update) => update_and_restart(),
-        Ok(Command::Show { kiosk, listen }) => show(&args, kiosk, listen),
+        Ok(Command::Show {
+            kiosk,
+            listen,
+            skull,
+        }) => show(&args, kiosk, listen, skull),
         Ok(command) => match client_request(command) {
             Ok((request, json)) => client(request, json),
             Err(message) => {
@@ -66,7 +70,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn show(args: &[String], kiosk: bool, listen: Option<String>) -> ExitCode {
+fn show(args: &[String], kiosk: bool, listen: Option<String>, skull: bool) -> ExitCode {
+    let face = if skull {
+        ui::Face::Skull
+    } else {
+        ui::Face::Round
+    };
     if !stdout().is_terminal() {
         eprintln!("expressions: not a terminal");
         return ExitCode::from(1);
@@ -140,6 +149,7 @@ fn show(args: &[String], kiosk: bool, listen: Option<String>) -> ExitCode {
                 tcp.as_ref().zip(token.as_deref()),
                 &mut watch,
                 auto,
+                face,
             );
             drop(session);
             stop
@@ -362,6 +372,7 @@ fn event_loop(
     tcp: Option<(&TcpListener, &str)>,
     watch: &mut Watch,
     auto: bool,
+    face: ui::Face,
 ) -> io::Result<Stop> {
     // One attempt per process. A failed install comes back here with auto false,
     // so a broken build does not retry on every frame.
@@ -369,7 +380,7 @@ fn event_loop(
     let mut screen = Screen::watch(app.is_kiosk());
     let mut last = Instant::now();
     let mut next_theme = Instant::now();
-    let mut display = ui::Display::detect();
+    let mut display = ui::Display::detect(face);
     loop {
         match ipc::drain(listener, tcp, app) {
             After::Quit => return Ok(Stop::Quit),
@@ -395,7 +406,7 @@ fn event_loop(
         if now >= next_theme {
             watch.poll();
             // A new font size or window size changes the cells' shape.
-            display = ui::Display::detect();
+            display = ui::Display::detect(face);
             next_theme = now + Duration::from_secs(1);
         }
         if let Some(receiver) = &check {
